@@ -32,13 +32,13 @@ struct RowSpec {
 // The tips teach a newcomer what each sound IS on a real band — cause first,
 // then what to do about it — so playing with the demo doubles as an HF primer.
 const RowSpec kRows[] = {
-    {"cw",         "CW tone",        "hz",   "Hz",  300, 1200, 700,  true,  -18,
+    {"cw",         "CW tone",        "hz",   "Hz",  300, 1200, 700,  true,  -30,
      "A Morse code signal — a wanted signal. Your filters and notch should spare this one."},
     {"voice",      "Voice (speech)", "",     "",    0, 0, 0,          true,  -6,
      "An SSB voice signal — the wanted audio that noise reduction must preserve, not scrub."},
-    {"rtty",       "RTTY normal",    "",     "",    0, 0, 0,          true,  -20,
+    {"rtty",       "RTTY normal",    "",     "",    0, 0, 0,          true,  -32,
      "A test RTTY station sending the usual way: mark on the higher RF frequency, space 170 Hz below it. Switched on, it is placed on the dial, and heard in RTTY mode."},
-    {"rtty-rev",   "RTTY reversed",  "",     "",    0, 0, 0,          false, -16,
+    {"rtty-rev",   "RTTY reversed",  "",     "",    0, 0, 0,          false, -28,
      "The same station sending mark and space the other way round, as some stations do: mark on the lower RF frequency, space 170 Hz above it."},
     {"white",      "White / AWGN",   "",     "",    0, 0, 0,         false, -26,
      "Flat thermal noise from the receiver itself — the baseline hiss that sets how weak a signal you can hear."},

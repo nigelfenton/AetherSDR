@@ -114,6 +114,32 @@ int ft8Tone(std::uint32_t seed, std::uint64_t cycle, int symbol)
 
 }  // namespace
 
+double IqBandScene::Overs::gain(double t)
+{
+    auto length = [this](bool talk) {
+        const double u = mix32(seed ^ (index * 0x9E3779B9U)) * (1.0 / 4294967296.0);
+        return talk ? kOverMinSeconds + u * (kOverMaxSeconds - kOverMinSeconds)
+                    : kPauseMinSeconds + u * (kPauseMaxSeconds - kPauseMinSeconds);
+    };
+    if (segEnd < 0.0 || t < segStart) {
+        segStart = 0.0;
+        index = 0;
+        talking = startTalking;
+        segEnd = length(talking);
+    }
+    while (t >= segEnd) {
+        segStart = segEnd;
+        ++index;
+        talking = !talking;
+        segEnd = segStart + length(talking);
+    }
+    if (!talking)
+        return 0.0;
+    constexpr double kRamp = 0.25;
+    const double g = std::min({1.0, (t - segStart) / kRamp, (segEnd - t) / kRamp});
+    return std::max(0.0, g);
+}
+
 std::complex<float> IqBandScene::Osc::step(double offsetHz)
 {
     const std::complex<float> c(static_cast<float>(std::cos(phase)),
@@ -136,6 +162,16 @@ IqBandScene::IqBandScene(const NoiseMixer* state) : m_state(state)
         {1890.0, -20.0, 1, 0x4444U, {}, 0.0},
         {2210.0, -30.0, 0, 0x5555U, {}, 0.0},
     };
+    for (auto& st : m_ft8)
+        st.levelDb -= kFt8LevelCutDb;
+    m_voiceOvers.seed = 0x51A7U;
+    m_voiceOvers.startTalking = true;
+    m_bgVoices[0].overs.seed = 0xB6A1U;
+    m_bgVoices[0].overs.startTalking = false;
+    m_bgVoices[0].pos = kUnplaced;
+    m_bgVoices[1].overs.seed = 0xB6A2U;
+    m_bgVoices[1].overs.startTalking = true;
+    m_bgVoices[1].pos = kUnplaced;
     placeAround(m_centerHz);
 }
 
@@ -148,6 +184,8 @@ void IqBandScene::placeAround(double homeHz)
     m_stationHz[C::Rtty] = homeHz - 15000.0;
     m_stationHz[C::RttyReversed] = homeHz - 11000.0;
     m_ft8DialHz = homeHz - 26000.0;
+    for (int i = 0; i < 2; ++i)
+        m_bgVoices[i].hz = homeHz + kBackgroundVoiceOffsetHz[i];
 }
 
 void IqBandScene::setStationHz(NoiseMixer::Channel channel, double hz)
@@ -158,6 +196,10 @@ void IqBandScene::setStationHz(NoiseMixer::Channel channel, double hz)
 void IqBandScene::restartKeying(NoiseMixer::Channel channel)
 {
     m_keyStartSeconds[channel] = static_cast<double>(m_sample) / kSampleRateHz;
+    if (channel == NoiseMixer::Channel::Voice) {
+        m_voiceOvers.reset();
+        m_voicePos = 0;
+    }
 }
 
 double IqBandScene::stationHz(NoiseMixer::Channel channel) const
@@ -229,7 +271,7 @@ bool IqBandScene::voiceAvailable()
 void IqBandScene::loadVoice()
 {
     // The clip becomes an ANALYTIC (single-sideband) signal at the scene rate
-    // in one shot: FFT the 24 kHz clip, keep only the positive 250-3000 Hz
+    // in one shot: FFT the 24 kHz clip, keep only the positive 300-2400 Hz
     // bins (doubled, so the analytic signal carries the clip's energy), place
     // them in a spectrum four times as long and inverse-transform. That is a
     // Hilbert transform, an SSB filter and a 4x interpolation at once, and
@@ -263,8 +305,8 @@ void IqBandScene::loadVoice()
         y[i][1] = 0.0;
     }
     const double binHz = static_cast<double>(NoiseMixer::kSampleRate) / n;
-    constexpr double kLowHz = 250.0;
-    constexpr double kHighHz = 3000.0;
+    constexpr double kLowHz = kVoiceLowHz;
+    constexpr double kHighHz = kVoiceHighHz;
     constexpr double kEdgeHz = 100.0;
     for (int k = 1; k < n / 2; ++k) {
         const double f = k * binHz;
@@ -383,6 +425,19 @@ void IqBandScene::fill(std::complex<float>* out, std::size_t count)
     const bool voice = on(C::Voice) && inBand(voiceOff) && voiceAvailable();
     const bool voiceLsb = voiceIsLowerSideband(stationHz(C::Voice));
     const float voiceAmp = static_cast<float>(amplitudeForDbm(signalDbm(level(C::Voice))));
+    const double voiceT0 = m_keyStartSeconds[C::Voice];
+    double bgOff[2];
+    bool bg[2];
+    float bgAmp[2];
+    bool bgLsb[2];
+    for (int b = 0; b < 2; ++b) {
+        bgOff[b] = m_bgVoices[b].hz - m_centerHz;
+        bg[b] = voice && inBand(bgOff[b]);
+        bgAmp[b] = static_cast<float>(amplitudeForDbm(signalDbm(kBackgroundVoiceLevelDb[b])));
+        bgLsb[b] = voiceIsLowerSideband(m_bgVoices[b].hz);
+        if (bg[b] && m_bgVoices[b].pos == kUnplaced)
+            m_bgVoices[b].pos = (m_voice.size() * static_cast<std::size_t>(b + 1)) / 3;
+    }
 
     const double cwT0 = m_keyStartSeconds[C::Cw];
     const double rttyT0 = m_keyStartSeconds[C::Rtty];
@@ -446,10 +501,24 @@ void IqBandScene::fill(std::complex<float>* out, std::size_t count)
             acc += std::complex<double>(rttyRevOsc.step(f)) * rttyRevAmp;
         }
         if (voice) {
+            const double talk = m_voiceOvers.gain(t - m_epochSeconds - voiceT0);
             std::complex<float> v = m_voice[m_voicePos];
             if (++m_voicePos >= m_voice.size()) m_voicePos = 0;
             if (voiceLsb) v = std::conj(v);
-            acc += std::complex<double>(v * voiceOsc.step(voiceOff) * voiceAmp);
+            const auto c = voiceOsc.step(voiceOff);
+            if (talk > 0.0)
+                acc += std::complex<double>(v * c * voiceAmp) * talk;
+        }
+        for (int b = 0; b < 2; ++b) {
+            if (!bg[b]) continue;
+            BackgroundVoice& bv = m_bgVoices[b];
+            const double talk = bv.overs.gain(t - m_epochSeconds);
+            std::complex<float> v = m_voice[bv.pos];
+            if (++bv.pos >= m_voice.size()) bv.pos = 0;
+            if (bgLsb[b]) v = std::conj(v);
+            const auto c = bv.osc.step(bgOff[b]);
+            if (talk > 0.0)
+                acc += std::complex<double>(v * c * bgAmp[b]) * talk;
         }
         if (ft8) {
             const double cycleT = std::fmod(t, kFt8CycleSeconds);

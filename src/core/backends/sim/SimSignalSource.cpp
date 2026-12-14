@@ -46,17 +46,19 @@ SimSignalSource::SimSignalSource(QObject* parent) : QObject(parent), m_band(&m_a
     m_timer.setInterval(10);
     connect(&m_timer, &QTimer::timeout, this, &SimSignalSource::onTick);
 
-    // The out-of-the-box band: a noise floor, a phone station on the dial, a
-    // CW station and an RTTY station further down, and an FT8 block. Every
-    // one is a real RF signal: click on it in the pan to hear it.
+    // The out-of-the-box band: a noise floor, a phone station on the dial
+    // (talking in overs, with two weak ones further up), a CW station and an
+    // RTTY station further down, and an FT8 block. Levels follow a 20 m band
+    // captured on an HL2 (14 Dec 2026). Every one is a real RF signal: click on it
+    // in the pan to hear it.
     m_audio.setEnabled(NoiseMixer::Channel::Pink, true);
     m_audio.setLevelDb(NoiseMixer::Channel::Pink, -28.0);
     m_audio.setEnabled(NoiseMixer::Channel::Voice, true);
     m_audio.setLevelDb(NoiseMixer::Channel::Voice, -6.0);
     m_audio.setEnabled(NoiseMixer::Channel::Cw, true);
-    m_audio.setLevelDb(NoiseMixer::Channel::Cw, -18.0);
+    m_audio.setLevelDb(NoiseMixer::Channel::Cw, -30.0);
     m_audio.setEnabled(NoiseMixer::Channel::Rtty, true);
-    m_audio.setLevelDb(NoiseMixer::Channel::Rtty, -20.0);
+    m_audio.setLevelDb(NoiseMixer::Channel::Rtty, -32.0);
     m_audio.setKnob(NoiseMixer::Channel::Birdie, QStringLiteral("hz"), 1200.0);
     m_band.setCenterHz(m_panCenterHz);
     m_band.placeAround(m_vfoHz);
@@ -261,7 +263,9 @@ void SimSignalSource::landOnDial(NoiseMixer::Channel channel)
         m_band.restartKeying(channel);
         break;
     case C::Voice:
+        // A phone station switched on starts talking: a fresh over.
         m_band.setStationHz(channel, m_vfoHz);
+        m_band.restartKeying(channel);
         break;
     case C::Cw:
         m_band.setStationHz(channel, rfForAudioHz(m_audio.channel(C::Cw).hz > 0

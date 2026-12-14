@@ -16,7 +16,10 @@ namespace AetherSDR {
 // frequency, so a real receiver can tune to it, filter it and demodulate it:
 //
 //   voice        an SSB phone station: the bundled speech clip modulated as
-//                true single sideband (USB above 10 MHz, LSB below)
+//                true single sideband (USB above 10 MHz, LSB below), 300-2400 Hz,
+//                talking in overs (15-30 s) with pauses (10-40 s) like one side
+//                of a QSO; switched on, it starts an over. Two weak phone
+//                stations elsewhere in the pan come and go with it.
 //   cw           a keyed carrier sending a Morse ID at 18 WPM, standard spacing
 //   rtty         45.45 baud ITA2 FSK, 170 Hz shift, mark on the upper tone (#7420)
 //   rttyrev      the same with mark on the lower tone
@@ -55,6 +58,22 @@ public:
     static constexpr int kFt8Symbols = 79;
     static constexpr double kFt8CycleSeconds = 15.0;
     static constexpr double kFt8StartSeconds = 0.5;
+    // Voice audio passband. A real 20 m phone station captured on an HL2 was
+    // about 1.4 kHz wide at 10 dB over the floor; the old 250-3000 Hz made
+    // this one 2.3 kHz wide.
+    static constexpr double kVoiceLowHz = 300.0;
+    static constexpr double kVoiceHighHz = 2400.0;
+    static constexpr double kOverMinSeconds = 15.0;
+    static constexpr double kOverMaxSeconds = 30.0;
+    static constexpr double kPauseMinSeconds = 10.0;
+    static constexpr double kPauseMaxSeconds = 40.0;
+    // The background phone stations: offsets from the home frequency and
+    // fixed levels (8-15 dB over the default floor).
+    static constexpr double kBackgroundVoiceOffsetHz[2] = {12400.0, 33400.0};
+    static constexpr double kBackgroundVoiceLevelDb[2] = {-20.0, -24.0};
+    // The FT8 block's stations, lowered from their first levels towards the
+    // FT8 on a real 20 m capture (12-23 dB over the floor).
+    static constexpr double kFt8LevelCutDb = 15.0;
 
     explicit IqBandScene(const NoiseMixer* state);
 
@@ -73,6 +92,10 @@ public:
     // begins with its call; RTTY with its second of idle mark, #7420).
     void restartKeying(NoiseMixer::Channel channel);
     double stationHz(NoiseMixer::Channel channel) const;
+    double backgroundVoiceHz(int index) const { return m_bgVoices[index].hz; }
+    // The voice station's talk gain at a time since it was switched on: 1 in
+    // an over, 0 in a pause, ramped over 0.25 s at the edges.
+    double voiceGainAt(double secondsSinceStart) { return m_voiceOvers.gain(secondsSinceStart); }
 
     void setFt8Enabled(bool on) { m_ft8On = on; }
     bool ft8Enabled() const { return m_ft8On; }
@@ -94,6 +117,19 @@ private:
         double phase = 0.0;
         std::complex<float> step(double offsetHz);
     };
+    // Alternating talk and pause spans with seeded random lengths.
+    struct Overs {
+        std::uint32_t seed = 1;
+        bool startTalking = true;
+        double segStart = 0.0;
+        double segEnd = -1.0;
+        bool talking = false;
+        std::uint32_t index = 0;
+        void reset() { segEnd = -1.0; }
+        double gain(double t);
+    };
+    static constexpr std::size_t kUnplaced = static_cast<std::size_t>(-1);
+    struct BackgroundVoice { double hz = 0.0; Overs overs; std::size_t pos = kUnplaced; Osc osc; };
 
     bool on(NoiseMixer::Channel c) const;
     double level(NoiseMixer::Channel c) const;
@@ -116,6 +152,8 @@ private:
     std::vector<std::complex<float>> m_voice;
     bool m_voiceTried = false;
     std::size_t m_voicePos = 0;
+    Overs m_voiceOvers;
+    BackgroundVoice m_bgVoices[2];
 
     bool m_ft8On = true;
     double m_ft8DialHz = 14.074e6;

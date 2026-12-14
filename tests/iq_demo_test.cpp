@@ -299,6 +299,105 @@ int main(int argc, char** argv)
         check(pitchDb - offDb > 20.0, "tuning onto the CW station hears it at the CW pitch");
     }
 
+    // ---- the phone station talks in overs, like one side of a QSO ---------
+    {
+        SimSignalSource src;
+        auto& scene = src.sceneForTest();
+        double talk = 0.0, total = 0.0;
+        double shortestOver = 1e9, longestOver = 0.0, shortestPause = 1e9, longestPause = 0.0;
+        bool was = scene.voiceGainAt(0.0) > 0.0;
+        double since = 0.0;
+        constexpr double kStep = 0.05;
+        for (double t = kStep; t < 4.0 * 3600.0; t += kStep) {
+            const bool now = scene.voiceGainAt(t) > 0.0;
+            total += kStep;
+            if (now) talk += kStep;
+            if (now != was) {
+                const double len = t - since;
+                if (since > 0.0) {
+                    if (was) { shortestOver = std::min(shortestOver, len); longestOver = std::max(longestOver, len); }
+                    else { shortestPause = std::min(shortestPause, len); longestPause = std::max(longestPause, len); }
+                }
+                since = t;
+                was = now;
+            }
+        }
+        std::printf("overs over 4 h: talking %.0f%%, overs %.1f-%.1f s, pauses %.1f-%.1f s\n",
+                    100.0 * talk / total, shortestOver, longestOver, shortestPause, longestPause);
+        check(scene.voiceGainAt(1.0) > 0.99, "the phone station is talking as soon as it is switched on");
+        check(shortestOver > 14.5 && longestOver < 30.5, "every over lasts 15-30 s");
+        check(shortestPause > 9.5 && longestPause < 40.5, "every pause lasts 10-40 s");
+        check(talk / total > 0.30 && talk / total < 0.65, "the station talks for part of the time, not all of it");
+    }
+    {
+        Rig r;
+        r.src.setMode(QStringLiteral("USB"));
+        r.src.setFilter(100, 2900);
+        r.src.setNoiseEnabled(QStringLiteral("voice"), true);
+        constexpr int kTwoSeconds = 2 * IqBandScene::kSampleRateHz / SimSignalSource::kIqPerFrame;
+        std::vector<double> windows;
+        for (int w = 0; w < 40; ++w) {
+            r.cap = {};
+            r.src.runFramesForTest(kTwoSeconds);
+            windows.push_back(rmsDb(r.cap.audio));
+        }
+        const double talking = *std::max_element(windows.begin(), windows.begin() + 7);
+        const double firstOverLow = *std::min_element(windows.begin() + 1, windows.begin() + 7);
+        double pauseLow = 0.0;
+        int pauseAt = -1;
+        for (int w = 7; w < 16; ++w)
+            if (windows[w] < talking - 60.0) { pauseLow = windows[w]; pauseAt = w; break; }
+        bool resumed = false;
+        for (int w = std::max(pauseAt, 0) + 1; w < 40 && pauseAt >= 0; ++w)
+            if (windows[w] > talking - 15.0) resumed = true;
+        std::printf("overs through the receiver: talking %.1f dB (first 14 s no lower than %.1f), pause %.1f dB at %d s, %s\n",
+                    talking, firstOverLow, pauseLow, pauseAt * 2, resumed ? "talking again later" : "never resumed");
+        check(firstOverLow > talking - 15.0, "the first over is speech all through (2 s windows)");
+        check(pauseAt >= 0, "after 15-30 s the station goes quiet: a pause, not a gap in the clip");
+        check(resumed, "...and starts another over before 80 s");
+    }
+
+    // ---- the voice is 300-2400 Hz, as narrow as a real phone station -------
+    {
+        Rig r;
+        r.src.setMode(QStringLiteral("USB"));
+        r.src.setFilter(100, 3900);
+        r.src.setNoiseEnabled(QStringLiteral("voice"), true);
+        r.run(120, 1500);
+        auto bandDb = [&](double lo, double hi) {
+            double s = 0.0; int n = 0;
+            for (double f = lo; f <= hi; f += 25.0) { s += std::pow(10.0, toneDb(r.cap.audio, f) / 10.0); ++n; }
+            return 10.0 * std::log10(s / n + 1e-30);
+        };
+        const double speech = bandDb(600.0, 2000.0);
+        const double above = bandDb(2700.0, 3300.0);
+        std::printf("voice spectrum: 600-2000 Hz %.1f dB, 2700-3300 Hz %.1f dB\n", speech, above);
+        check(above < speech - 30.0, "the phone station carries nothing above 2.6 kHz");
+    }
+
+    // ---- two weak phone stations come and go with the voice channel --------
+    {
+        Rig r;
+        const double bgHz = r.src.sceneForTest().backgroundVoiceHz(1);
+        r.src.setMode(QStringLiteral("USB"));
+        r.src.setFilter(100, 2900);
+        r.src.setNoiseEnabled(QStringLiteral("voice"), true);   // lands on the dial, 14.100
+        r.run(120, 750);
+        const double mainDb = rmsDb(r.cap.audio);
+        r.src.setVfoMhz(bgHz / 1e6);
+        r.run(120, 750);
+        const double on = rmsDb(r.cap.audio);
+        r.src.setNoiseEnabled(QStringLiteral("voice"), false);
+        r.run(120, 400);
+        const double off = rmsDb(r.cap.audio);
+        std::printf("background phone station at %.4f MHz: voice channel on %.1f dB, off %.1f dB;"
+                    " the phone station on the dial %.1f dB\n", bgHz / 1e6, on, off, mainDb);
+        check(bgHz > kCenterHz + 5000.0 && bgHz < kCenterHz + 45000.0,
+              "the background phone station is in the pan, away from the dial");
+        check(on > off + 60.0, "tuned to it, it is heard; with the voice channel off it is gone");
+        check(on < mainDb - 10.0 && on > mainDb - 30.0, "...and it is weak: 10-30 dB under the phone station on the dial");
+    }
+
     // ---- cost: the default scene, generator and receiver, 10 s of signal --
     {
         SimSignalSource src;   // the out-of-the-box band, FT8 included
