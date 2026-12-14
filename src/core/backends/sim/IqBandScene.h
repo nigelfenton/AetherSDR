@@ -17,7 +17,7 @@ namespace AetherSDR {
 //
 //   voice        an SSB phone station: the bundled speech clip modulated as
 //                true single sideband (USB above 10 MHz, LSB below), 300-2400 Hz,
-//                talking in overs (15-30 s) with pauses (10-40 s) like one side
+//                talking in overs (15-30 s) with pauses (40-100 s) like one side
 //                of a QSO; switched on, it starts an over. Two weak phone
 //                stations elsewhere in the pan come and go with it.
 //   cw           a keyed carrier sending a Morse ID at 18 WPM, standard spacing
@@ -58,22 +58,23 @@ public:
     static constexpr int kFt8Symbols = 79;
     static constexpr double kFt8CycleSeconds = 15.0;
     static constexpr double kFt8StartSeconds = 0.5;
-    // Voice audio passband. A real 20 m phone station captured on an HL2 was
-    // about 1.4 kHz wide at 10 dB over the floor; the old 250-3000 Hz made
-    // this one 2.3 kHz wide.
+    // Voice audio passband, the phone stations' too. A real 20 m phone
+    // station captured on an HL2 was about 1.4 kHz wide at 10 dB over the
+    // floor; 250-3000 Hz made this one 2.3 kHz wide, 300-2400 Hz 2.2 kHz.
     static constexpr double kVoiceLowHz = 300.0;
-    static constexpr double kVoiceHighHz = 2400.0;
+    static constexpr double kVoiceHighHz = 1800.0;   // 2000.0 is the brighter choice
     static constexpr double kOverMinSeconds = 15.0;
     static constexpr double kOverMaxSeconds = 30.0;
-    static constexpr double kPauseMinSeconds = 10.0;
-    static constexpr double kPauseMaxSeconds = 40.0;
+    // Long pauses: a station talks about a quarter of the time.
+    static constexpr double kPauseMinSeconds = 40.0;
+    static constexpr double kPauseMaxSeconds = 100.0;
     // The background phone stations: offsets from the home frequency and
     // fixed levels (8-15 dB over the default floor).
     static constexpr double kBackgroundVoiceOffsetHz[2] = {12400.0, 33400.0};
     static constexpr double kBackgroundVoiceLevelDb[2] = {-20.0, -24.0};
-    // The FT8 block's stations, lowered from their first levels towards the
-    // FT8 on a real 20 m capture (12-23 dB over the floor).
-    static constexpr double kFt8LevelCutDb = 15.0;
+    // The FT8 block's stations, lowered from their first levels to the FT8
+    // on a real 20 m capture (12-23 dB over the floor at the default noise).
+    static constexpr double kFt8LevelCutDb = 30.0;
 
     explicit IqBandScene(const NoiseMixer* state);
 

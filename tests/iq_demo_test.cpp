@@ -326,8 +326,8 @@ int main(int argc, char** argv)
                     100.0 * talk / total, shortestOver, longestOver, shortestPause, longestPause);
         check(scene.voiceGainAt(1.0) > 0.99, "the phone station is talking as soon as it is switched on");
         check(shortestOver > 14.5 && longestOver < 30.5, "every over lasts 15-30 s");
-        check(shortestPause > 9.5 && longestPause < 40.5, "every pause lasts 10-40 s");
-        check(talk / total > 0.30 && talk / total < 0.65, "the station talks for part of the time, not all of it");
+        check(shortestPause > 39.5 && longestPause < 100.5, "every pause lasts 40-100 s");
+        check(talk / total > 0.18 && talk / total < 0.32, "the station talks about a quarter of the time, like a real one");
     }
     {
         Rig r;
@@ -336,7 +336,7 @@ int main(int argc, char** argv)
         r.src.setNoiseEnabled(QStringLiteral("voice"), true);
         constexpr int kTwoSeconds = 2 * IqBandScene::kSampleRateHz / SimSignalSource::kIqPerFrame;
         std::vector<double> windows;
-        for (int w = 0; w < 40; ++w) {
+        for (int w = 0; w < 70; ++w) {
             r.cap = {};
             r.src.runFramesForTest(kTwoSeconds);
             windows.push_back(rmsDb(r.cap.audio));
@@ -348,16 +348,16 @@ int main(int argc, char** argv)
         for (int w = 7; w < 16; ++w)
             if (windows[w] < talking - 60.0) { pauseLow = windows[w]; pauseAt = w; break; }
         bool resumed = false;
-        for (int w = std::max(pauseAt, 0) + 1; w < 40 && pauseAt >= 0; ++w)
+        for (int w = std::max(pauseAt, 0) + 1; w < 70 && pauseAt >= 0; ++w)
             if (windows[w] > talking - 15.0) resumed = true;
         std::printf("overs through the receiver: talking %.1f dB (first 14 s no lower than %.1f), pause %.1f dB at %d s, %s\n",
                     talking, firstOverLow, pauseLow, pauseAt * 2, resumed ? "talking again later" : "never resumed");
         check(firstOverLow > talking - 15.0, "the first over is speech all through (2 s windows)");
         check(pauseAt >= 0, "after 15-30 s the station goes quiet: a pause, not a gap in the clip");
-        check(resumed, "...and starts another over before 80 s");
+        check(resumed, "...and starts another over before 140 s");
     }
 
-    // ---- the voice is 300-2400 Hz, as narrow as a real phone station -------
+    // ---- the voice stops by 2.1 kHz, as narrow as a real phone station -----
     {
         Rig r;
         r.src.setMode(QStringLiteral("USB"));
@@ -369,10 +369,56 @@ int main(int argc, char** argv)
             for (double f = lo; f <= hi; f += 25.0) { s += std::pow(10.0, toneDb(r.cap.audio, f) / 10.0); ++n; }
             return 10.0 * std::log10(s / n + 1e-30);
         };
-        const double speech = bandDb(600.0, 2000.0);
-        const double above = bandDb(2700.0, 3300.0);
-        std::printf("voice spectrum: 600-2000 Hz %.1f dB, 2700-3300 Hz %.1f dB\n", speech, above);
-        check(above < speech - 30.0, "the phone station carries nothing above 2.6 kHz");
+        const double speech = bandDb(500.0, 1500.0);
+        const double above = bandDb(2200.0, 2700.0);
+        std::printf("voice spectrum: 500-1500 Hz %.1f dB, 2200-2700 Hz %.1f dB (top %.0f Hz)\n",
+                    speech, above, IqBandScene::kVoiceHighHz);
+        check(above < speech - 30.0, "the phone station carries nothing above 2.2 kHz");
+    }
+
+    // ---- the FT8 block sits 12-23 dB over the default floor, like a real one
+    {
+        Rig r;
+        std::vector<std::vector<float>> rows;
+        QObject::connect(&r.src, &SimSignalSource::spectrumFrameReady,
+                         [&rows](int pan, quint64, const QByteArray& bytes) {
+            if (pan != 0) return;
+            const auto* p = reinterpret_cast<const float*>(bytes.constData());
+            rows.emplace_back(p, p + bytes.size() / static_cast<int>(sizeof(float)));
+        });
+        r.src.setNoiseEnabled(QStringLiteral("pink"), true);
+        r.src.setNoiseLevel(QStringLiteral("pink"), -28.0);   // the default floor
+        r.src.setFt8Enabled(true);
+        r.src.runFramesForTest(32 * IqBandScene::kSampleRateHz / SimSignalSource::kIqPerFrame);
+        const int bins = static_cast<int>(rows.front().size());
+        const double hzPerBin = static_cast<double>(IqBandScene::kSampleRateHz) / bins;
+        auto binOf = [&](double hz) { return static_cast<int>((hz - kCenterHz) / hzPerBin) + bins / 2; };
+        const double dial = r.src.sceneForTest().ft8DialHz();
+        auto p90 = [&](int b) {
+            std::vector<float> v;
+            for (const auto& row : rows) v.push_back(row[b]);
+            std::nth_element(v.begin(), v.begin() + v.size() * 9 / 10, v.end());
+            return static_cast<double>(v[v.size() * 9 / 10]);
+        };
+        std::vector<float> all;
+        for (const auto& row : rows)
+            for (int b = binOf(kCenterHz + 5000.0); b < binOf(kCenterHz + 40000.0); ++b) all.push_back(row[b]);
+        std::nth_element(all.begin(), all.begin() + all.size() / 2, all.end());
+        const double floorDb = all[all.size() / 2];
+        double strongest = -1e9;
+        for (int b = binOf(dial + 400.0); b <= binOf(dial + 2400.0); ++b)
+            strongest = std::max(strongest, p90(b) - floorDb);
+        int linesOver8 = 0;
+        for (double a : {520.0, 1040.0, 1530.0, 1890.0, 2210.0}) {
+            double best = -1e9;
+            for (int b = binOf(dial + a - 20.0); b <= binOf(dial + a + 70.0); ++b)
+                best = std::max(best, p90(b) - floorDb);
+            if (best > 8.0) ++linesOver8;
+        }
+        std::printf("FT8 block over 32 s: strongest line %.1f dB over the floor, %d of 5 lines over 8 dB\n",
+                    strongest, linesOver8);
+        check(strongest > 15.0 && strongest < 27.0, "the strongest FT8 line is about as strong as on the real band");
+        check(linesOver8 == 5, "...and every FT8 station still stands clear of the noise");
     }
 
     // ---- two weak phone stations come and go with the voice channel --------

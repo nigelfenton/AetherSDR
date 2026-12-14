@@ -156,11 +156,11 @@ IqBandScene::IqBandScene(const NoiseMixer* state) : m_state(state)
     const double seconds = std::chrono::duration<double>(now).count();
     m_epochSeconds = std::fmod(seconds, kFt8CycleSeconds);
     m_ft8 = {
-        {520.0, -12.0, 0, 0x1111U, {}, 0.0},
-        {1040.0, -26.0, 1, 0x2222U, {}, 0.0},
+        {520.0, -9.0, 0, 0x1111U, {}, 0.0},
+        {1040.0, -14.0, 1, 0x2222U, {}, 0.0},
         {1530.0, -6.0, 0, 0x3333U, {}, 0.0},
-        {1890.0, -20.0, 1, 0x4444U, {}, 0.0},
-        {2210.0, -30.0, 0, 0x5555U, {}, 0.0},
+        {1890.0, -12.0, 1, 0x4444U, {}, 0.0},
+        {2210.0, -17.0, 0, 0x5555U, {}, 0.0},
     };
     for (auto& st : m_ft8)
         st.levelDb -= kFt8LevelCutDb;
@@ -271,7 +271,7 @@ bool IqBandScene::voiceAvailable()
 void IqBandScene::loadVoice()
 {
     // The clip becomes an ANALYTIC (single-sideband) signal at the scene rate
-    // in one shot: FFT the 24 kHz clip, keep only the positive 300-2400 Hz
+    // in one shot: FFT the 24 kHz clip, keep only the positive kVoiceLowHz-kVoiceHighHz
     // bins (doubled, so the analytic signal carries the clip's energy), place
     // them in a spectrum four times as long and inverse-transform. That is a
     // Hilbert transform, an SSB filter and a 4x interpolation at once, and
