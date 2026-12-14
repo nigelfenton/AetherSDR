@@ -52,6 +52,14 @@ SimBackend::SimBackend(QObject* parent) : IRadioBackend(parent)
                     emit spectrumFrameReady(panId, bins);
                 }
             });
+    // The slice S-meter comes from the receiver's own level meter, the same
+    // reading a real WDSP receiver would give (I/Q band demo).
+    connect(m_signalSource, &SimSignalSource::sliceLevelReady,
+            this, [this](int, float dbm) {
+                if (m_connected) {
+                    emit meterUpdate(QStringLiteral("SLC:LEVEL"), dbm);
+                }
+            });
 
     // ---- Path B (RFC #4288): own a RadioConnection + PanadapterStream in
     // synthetic-demo mode, mirroring FlexBackend's ctor (same load-bearing #502
@@ -291,9 +299,26 @@ RadioCapabilities SimBackend::capabilities() const
     // advertised hardware tuning range. Off-scene signals simply become silent.
     caps.sliceFrequencyControl = {SliceFrequencyControl::Authority::Engine,
                                   1, 1'000'000'000'000};
+    // The demo slice is demodulated by a real WDSP receiver (I/Q band demo),
+    // so it offers what that receiver demodulates, plus RTTY the way a
+    // FLEX-8400 presents it (#7420). Filter bounds follow the HL2's.
     caps.receiveModeControl = ReceiveModeControl{SliceFrequencyControl::Authority::Engine,
-                                                {QStringLiteral("USB"), QStringLiteral("LSB")}};
-    caps.receiveFilterControl = std::nullopt; // demo passband setters only echo state
+        {QStringLiteral("USB"), QStringLiteral("LSB"), QStringLiteral("CW"),
+         QStringLiteral("CWL"), QStringLiteral("DIGU"), QStringLiteral("DIGL"),
+         QStringLiteral("RTTY"), QStringLiteral("AM"), QStringLiteral("SAM"),
+         QStringLiteral("DSB"), QStringLiteral("FM")}};
+    caps.receiveFilterControl = ReceiveFilterControl{SliceFrequencyControl::Authority::Engine, {
+        {QStringLiteral("USB"), 0, 11990, 10, 12000, 10, 12000},
+        {QStringLiteral("DIGU"), 0, 11990, 10, 12000, 10, 12000},
+        {QStringLiteral("LSB"), -12000, -10, -11990, 0, 10, 12000},
+        {QStringLiteral("DIGL"), -12000, -10, -11990, 0, 10, 12000},
+        {QStringLiteral("RTTY"), -6000, 5990, -5990, 6000, 10, 6000},
+        {QStringLiteral("AM"), -12000, -10, 10, 12000, 20, 24000},
+        {QStringLiteral("SAM"), -12000, -10, 10, 12000, 20, 24000},
+        {QStringLiteral("DSB"), -12000, -10, 10, 12000, 20, 24000},
+        {QStringLiteral("FM"), -12000, -10, 10, 12000, 20, 24000},
+        {QStringLiteral("CW"), -6000, -10, 10, 6000, 20, 12000},
+        {QStringLiteral("CWL"), -6000, -10, 10, 6000, 20, 12000}}};
     caps.receiveAudioControl = std::nullopt; // no independently controlled RX mixer yet
     caps.receiveAudioExport = std::nullopt; // native DAX export not qualified for this backend
     caps.receiveAudioPlayout = std::nullopt; // host primary-queue timing defaults apply
@@ -369,9 +394,10 @@ RadioCapabilities SimBackend::capabilities() const
     // `band_zoom=`/`segment_zoom=`, so it declares absence explicitly -- the
     // case a bare hasCommandPlane() test would have got wrong.
     caps.panZoomModes = std::nullopt;
-    // setPanCenter() echoes whatever center is asked and a slice tune never
-    // moves it, so the whole span holds.
-    caps.panViewHold = RadioCapabilities::PanViewHold{1.0};
+    // setPanCenter() echoes whatever center is asked. A slice tune inside
+    // 90% of the span (+/-45% of it) never moves the pan; beyond that the
+    // receiver's NCO, which is the pan centre, follows the slice.
+    caps.panViewHold = RadioCapabilities::PanViewHold{0.9};
     caps.panFrameRateShaping = std::nullopt;  // demo; no client owner is declared for FFT FPS
     // The demo radio stores no display state: the client keeps the waterfall rate.
     caps.panWaterfallRateShaping =
@@ -511,12 +537,25 @@ void SimBackend::emitInitialState()
 
     // Native Demo values accompany the synthetic resource lifecycle; synthetic
     // display observations carry only identity and dimensions.
+    m_panCenterMhz = m_sliceFreqMhz;
     emit panCenterBandwidthChanged(QStringLiteral("0x40000000"),
                                    m_sliceFreqMhz, kDemoPanBandwidthMhz);
     pushPanCenterToSource(m_sliceFreqMhz);
 
     emit panWaterfallLineDurationChanged(QStringLiteral("0x40000000"),
                                          kWaterfallRate);
+
+    // The slice S-meter, fed by the receiver's level meter (sliceLevelReady).
+    MeterDef level;
+    level.index = 1;
+    level.source = QStringLiteral("SLC");
+    level.sourceIndex = kSliceId;
+    level.name = QStringLiteral("LEVEL");
+    level.unit = QStringLiteral("dBm");
+    level.low = -140.0;
+    level.high = 0.0;
+    level.description = QStringLiteral("Receive signal level");
+    emit meterDefined(level);
 
     // SimBackend owns the canonical receiver values. Its synthetic transport
     // contributes lifecycle/ownership only, so native state is published once.
@@ -538,6 +577,15 @@ void SimBackend::setSliceFrequency(int sliceId, double hz)
         return;
     }
     m_sliceFreqMhz = hz / 1.0e6;
+    // The receiver can only hear inside its 96 kHz pan (the pan centre is its
+    // NCO). A slice tuned off the pan takes the pan with it, as a real
+    // radio's does; inside the pan the pan holds still.
+    if (std::fabs(m_sliceFreqMhz - m_panCenterMhz) > 0.45 * kDemoPanBandwidthMhz) {
+        m_panCenterMhz = m_sliceFreqMhz;
+        emit panCenterBandwidthChanged(QStringLiteral("0x40000000"),
+                                       m_panCenterMhz, kDemoPanBandwidthMhz);
+        pushPanCenterToSource(m_panCenterMhz);
+    }
     // Tuning must move the audio we actually hear — queued to the source.
     QMetaObject::invokeMethod(m_signalSource,
                               [src = m_signalSource, mhz = m_sliceFreqMhz] {
@@ -548,42 +596,61 @@ void SimBackend::setSliceFrequency(int sliceId, double hz)
     emit sliceChanged(kSliceId, d);   // radio is authoritative: echo the change back (Principle II)
 }
 
+namespace {
+
+// The passband a slice gets when it changes into a mode, relative to the dial.
+std::pair<int, int> demoPassbandForMode(const QString& mode)
+{
+    const QString u = mode.toUpper();
+    if (u == QLatin1String("LSB"))  return {-2900, -100};
+    if (u == QLatin1String("DIGU")) return {150, 3000};
+    if (u == QLatin1String("DIGL")) return {-3000, -150};
+    // The RTTY passband a FLEX-8400 reports (filter_lo=-285 filter_hi=115):
+    // around M and S, as ModeFilterPresets centers it (#7420).
+    if (u == QLatin1String("RTTY")) return {-285, 115};
+    if (u == QLatin1String("CW") || u == QLatin1String("CWU")
+        || u == QLatin1String("CWL")) return {-250, 250};
+    if (u == QLatin1String("AM") || u == QLatin1String("SAM")) return {-4000, 4000};
+    if (u == QLatin1String("DSB")) return {-3000, 3000};
+    if (u == QLatin1String("FM") || u == QLatin1String("NFM")) return {-8000, 8000};
+    return {100, 2900};
+}
+
+}  // namespace
+
 void SimBackend::setSliceMode(int sliceId, const QString& mode)
 {
     if (!m_connected || sliceId != kSliceId) {
         return;
     }
-    const bool wasRtty = m_sliceMode.toUpper() == QLatin1String("RTTY");
+    const QString previous = m_sliceMode;
+    const bool wasRtty = previous.toUpper() == QLatin1String("RTTY");
+    const bool rtty = mode.toUpper() == QLatin1String("RTTY");
     m_sliceMode = mode;
-    // Lower-sideband family: LSB, DIGL, CWL, and RTTY, which a FLEX-8400
-    // demodulates lower sideband with the dial at the 2125 Hz mark (#7420).
-    // Everything else demodulates USB-style. Drives which side of the VFO the
-    // birdie and the RTTY station are audible on.
-    const QString up = mode.toUpper();
-    const bool rtty = up == QLatin1String("RTTY");
-    const bool lsb = (up == QLatin1String("LSB") || up == QLatin1String("DIGL")
-                      || up == QLatin1String("CWL") || rtty);
-    QMetaObject::invokeMethod(m_signalSource, [src = m_signalSource, lsb, rtty] {
-        src->setLowerSideband(lsb);
-        src->setRttyMode(rtty);
-    }, Qt::QueuedConnection);
     SliceDelta d;
     d.mode = m_sliceMode;
-    // The RTTY passband a FLEX-8400 reports (filter_lo=-285 filter_hi=115):
-    // around M and S, as ModeFilterPresets centers it. The previous passband
-    // comes back when RTTY is left.
-    if (rtty && !wasRtty) {
-        m_preRttyFilter = {m_filterLowHz, m_filterHighHz};
-        m_filterLowHz = -285;
-        m_filterHighHz = 115;
-    } else if (!rtty && wasRtty) {
-        m_filterLowHz = m_preRttyFilter.first;
-        m_filterHighHz = m_preRttyFilter.second;
-    }
-    if (rtty != wasRtty) {
+    // A mode change brings the mode's passband, as a real radio's does. The
+    // passband in force before RTTY comes back when RTTY is left (#7420).
+    if (previous.compare(mode, Qt::CaseInsensitive) != 0) {
+        if (rtty && !wasRtty) {
+            m_preRttyFilter = {m_filterLowHz, m_filterHighHz};
+        }
+        if (!rtty && wasRtty) {
+            m_filterLowHz = m_preRttyFilter.first;
+            m_filterHighHz = m_preRttyFilter.second;
+        } else {
+            const auto [lo, hi] = demoPassbandForMode(mode);
+            m_filterLowHz = lo;
+            m_filterHighHz = hi;
+        }
         d.filterLow = m_filterLowHz;
         d.filterHigh = m_filterHighHz;
     }
+    QMetaObject::invokeMethod(m_signalSource,
+        [src = m_signalSource, mode, lo = m_filterLowHz, hi = m_filterHighHz] {
+            src->setFilter(lo, hi);
+            src->setMode(mode);
+        }, Qt::QueuedConnection);
     emit sliceChanged(kSliceId, d);
 }
 
@@ -594,6 +661,9 @@ void SimBackend::setSliceFilter(int sliceId, int lowHz, int highHz)
     }
     m_filterLowHz = lowHz;
     m_filterHighHz = highHz;
+    QMetaObject::invokeMethod(m_signalSource, [src = m_signalSource, lowHz, highHz] {
+        src->setFilter(lowHz, highHz);
+    }, Qt::QueuedConnection);
     SliceDelta d;
     d.filterLow = m_filterLowHz;
     d.filterHigh = m_filterHighHz;
@@ -615,6 +685,11 @@ ReceiveDispatch SimBackend::requestSliceDsp(int sliceId, const SliceDspRequest& 
     } else if (request.feature == SliceDspRequest::Feature::Anf) {
         setDemoAnf(request.enabled);
         delta.anf = request.enabled;
+    } else if (request.feature == SliceDspRequest::Feature::Nr) {
+        QMetaObject::invokeMethod(m_signalSource, [src = m_signalSource, on = request.enabled] {
+            src->setNr(on);
+        }, Qt::QueuedConnection);
+        delta.nr = request.enabled;
     } else {
         return ReceiveDispatch::Unsupported;
     }
@@ -634,6 +709,9 @@ void SimBackend::setSliceAgc(int sliceId, const QString& mode, int thresholdDb)
     }
     m_agcMode = mode;
     m_agcThresholdDb = thresholdDb;
+    QMetaObject::invokeMethod(m_signalSource, [src = m_signalSource, mode, thresholdDb] {
+        src->setAgc(mode, thresholdDb);
+    }, Qt::QueuedConnection);
     SliceDelta d;
     d.agcMode = m_agcMode;
     d.agcThreshold = m_agcThresholdDb;
@@ -650,9 +728,10 @@ void SimBackend::setPanCenter(const QString& panId, double hz, PanCenterIntent)
     if (!m_connected) {
         return;
     }
+    m_panCenterMhz = hz / 1.0e6;
     emit panCenterBandwidthChanged(QStringLiteral("0x40000000"),
-                                   hz / 1.0e6, kDemoPanBandwidthMhz);
-    pushPanCenterToSource(hz / 1.0e6);
+                                   m_panCenterMhz, kDemoPanBandwidthMhz);
+    pushPanCenterToSource(m_panCenterMhz);
 }
 
 void SimBackend::pushPanCenterToSource(double mhz)

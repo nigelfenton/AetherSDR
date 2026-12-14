@@ -1,51 +1,122 @@
 #include "core/backends/sim/SimSignalSource.h"
 
-#include "core/backends/sim/DemoRadioConstants.h"
+#include "core/backends/hl2/Hl2RxDsp.h"
 
 #include <QDebug>
+
+#include <algorithm>
+#include <cmath>
 
 namespace AetherSDR {
 
 namespace {
-// RTTY mode puts the dial at the 2125 Hz mark: audioHzForRf() and the birdie
-// knob's inverse both read it.
-constexpr double kRttyMarkHz = 2125.0;
+
+WdspChannel::Mode wdspModeFor(const QString& mode)
+{
+    const QString u = mode.toUpper();
+    if (u == QLatin1String("LSB"))  return WdspChannel::Mode::Lsb;
+    if (u == QLatin1String("DSB"))  return WdspChannel::Mode::Dsb;
+    if (u == QLatin1String("CWL"))  return WdspChannel::Mode::Cwl;
+    if (u == QLatin1String("CW") || u == QLatin1String("CWU")) return WdspChannel::Mode::Cwu;
+    if (u == QLatin1String("FM") || u == QLatin1String("NFM")) return WdspChannel::Mode::Fm;
+    if (u == QLatin1String("AM"))   return WdspChannel::Mode::Am;
+    if (u == QLatin1String("SAM"))  return WdspChannel::Mode::Sam;
+    if (u == QLatin1String("DIGU")) return WdspChannel::Mode::Digu;
+    if (u == QLatin1String("DIGL") || u == QLatin1String("RTTY")) return WdspChannel::Mode::Digl;
+    return WdspChannel::Mode::Usb;
+}
+
+int wdspAgcFor(const QString& mode)
+{
+    const QString m = mode.toLower();
+    if (m == QLatin1String("off"))  return 0;
+    if (m == QLatin1String("slow")) return 2;
+    if (m == QLatin1String("fast")) return 4;
+    return 3;
+}
+
 }  // namespace
 
-SimSignalSource::SimSignalSource(QObject* parent) : QObject(parent)
+SimSignalSource::SimSignalSource(QObject* parent) : QObject(parent), m_band(&m_audio)
 {
     // A member QObject has NO parent by default, and moveToThread() moves
-    // children only — an unparented member timer stays on the constructing
-    // thread and Qt refuses to start it from the worker ("timers cannot be
-    // started from another thread"). Parenting it here makes it ride along.
-    // Safe despite being a member: member destructors run before ~QObject,
-    // so the timer removes itself from the child list before the base would
-    // delete children. (Caught by sim_signal_source_test — zero frames.)
+    // children only, so the timer is parented to ride along (see #4878).
     m_timer.setParent(this);
-
-    // A frame is 128 samples at 24 kHz = 5.333 ms, not whole ms, so the timer only
-    // sets the check cadence: onTick() emits every frame elapsed time has earned and
-    // carries the remainder (exact 24 kHz long-run). 10 ms coarse lets the kernel
-    // batch wakeups on this worker; the burst cap below covers stalls.
     m_timer.setTimerType(Qt::CoarseTimer);
     m_timer.setInterval(10);
     connect(&m_timer, &QTimer::timeout, this, &SimSignalSource::onTick);
 
-    // The out-of-the-box scene: a pink-noise floor plus a birdie carrier — a
-    // scene that immediately shows what NR/notch can do.
+    // The out-of-the-box band: a noise floor, a phone station on the dial, a
+    // CW station and an RTTY station further down, and an FT8 block. Every
+    // one is a real RF signal: click on it in the pan to hear it.
     m_audio.setEnabled(NoiseMixer::Channel::Pink, true);
-    m_audio.setLevelDb(NoiseMixer::Channel::Pink, -22.0);
-    m_audio.setEnabled(NoiseMixer::Channel::Birdie, true);
-    m_audio.setLevelDb(NoiseMixer::Channel::Birdie, -18.0);
+    m_audio.setLevelDb(NoiseMixer::Channel::Pink, -28.0);
+    m_audio.setEnabled(NoiseMixer::Channel::Voice, true);
+    m_audio.setLevelDb(NoiseMixer::Channel::Voice, -6.0);
+    m_audio.setEnabled(NoiseMixer::Channel::Cw, true);
+    m_audio.setLevelDb(NoiseMixer::Channel::Cw, -18.0);
+    m_audio.setEnabled(NoiseMixer::Channel::Rtty, true);
+    m_audio.setLevelDb(NoiseMixer::Channel::Rtty, -20.0);
     m_audio.setKnob(NoiseMixer::Channel::Birdie, QStringLiteral("hz"), 1200.0);
+    m_band.setCenterHz(m_panCenterHz);
+    m_band.placeAround(m_vfoHz);
+
+    // The receiver is a child, so it follows us to the worker. Its WDSP
+    // channel is built on first startSession(), on the worker.
+    m_dsp = new hl2::Hl2RxDsp(this);
+    connect(m_dsp, &hl2::Hl2RxDsp::audioReady, this, &SimSignalSource::onDspAudio,
+            Qt::DirectConnection);
+    connect(m_dsp, &hl2::Hl2RxDsp::spectrumReady, this, &SimSignalSource::onDspSpectrum,
+            Qt::DirectConnection);
+    connect(m_dsp, &hl2::Hl2RxDsp::meterUpdate, this, [this](float dbfs) {
+        emit sliceLevelReady(kSliceId, static_cast<float>(dbfs + kMeterOffsetDb));
+    }, Qt::DirectConnection);
+
+    m_iq.resize(kIqPerFrame);
+    m_wire.resize(kIqPerFrame);
+}
+
+SimSignalSource::~SimSignalSource() = default;
+
+bool SimSignalSource::ensureReceiver()
+{
+    if (m_dsp->isConfigured())
+        return true;
+    hl2::Hl2RxDsp::Config cfg;
+    cfg.inputSampleRateHz = IqBandScene::kSampleRateHz;
+    cfg.audioSampleRateHz = NoiseMixer::kSampleRate;
+    // One pacing frame per WDSP block, so each tick yields one 128-sample
+    // 24 kHz audio frame, the cadence the demo always had.
+    cfg.dspBlockSize = kIqPerFrame;
+    cfg.fftSize = kFftSize;
+    cfg.mode = wdspModeFor(m_mode);
+    const double offset = carrierOffsetHz(m_mode);
+    cfg.filterLowHz = m_filterLowHz - offset;
+    cfg.filterHighHz = m_filterHighHz - offset;
+    cfg.agcMode = m_agcMode;
+    cfg.maximumAgcGainDb = m_agcMaxGainDb;
+    // Synchronous: the demo paces its own I/Q, so the receiver can answer each
+    // block in place instead of running WDSP's output thread ahead of it.
+    cfg.blockForOutput = true;
+    std::string error;
+    if (!m_dsp->configure(cfg, &error)) {
+        qWarning() << "SimSignalSource: receiver did not build:" << QString::fromStdString(error);
+        return false;
+    }
+    m_dsp->setSpectrumRateFps(kSpectrumFps);
+    m_dsp->setAudioMuted(m_keyed);
+    m_dsp->setAutoNotch(m_anf, hl2::Hl2RxDsp::kDefaultAnfLevel);
+    m_dsp->setNoiseReduction(m_nr, hl2::Hl2RxDsp::kDefaultNrLevel);
+    m_dsp->setNoiseBlanker(m_audio.noiseBlank() ? WdspChannel::NoiseBlanker::Impulse
+                                                : WdspChannel::NoiseBlanker::Off,
+                           50, WdspChannel::NoiseBlankerFill::Zero);
+    applyModeAndFilter();
+    applyTuning();
+    return true;
 }
 
 void SimSignalSource::startSession(quint64 session)
 {
-    // Both callers pass the backend's monotonic pcmSession(), so a repeated
-    // value is a wiring bug, not a benign retry: PcmProducer refuses a session
-    // at or below the current one and the OLD epoch stays live, which used to
-    // look like working audio purely by ordering luck.
     const bool speakerOk = m_speakerPcm.start(PcmPurpose::Speaker, -1, {}, session);
     const bool sliceOk = m_slicePcm.start(PcmPurpose::Slice, kSliceId, {}, session);
     if (!speakerOk || !sliceOk) {
@@ -53,7 +124,8 @@ void SimSignalSource::startSession(quint64 session)
                    << "(speaker =" << speakerOk << ", slice =" << sliceOk << ")";
     }
     m_session = session;
-    m_clock.invalidate();   // fresh pacing baseline; first frames next tick
+    ensureReceiver();
+    m_clock.invalidate();
     m_debtNs = 0;
     m_timer.start();
 }
@@ -70,6 +142,7 @@ void SimSignalSource::stop()
 void SimSignalSource::setKeyed(bool keyed)
 {
     m_keyed = keyed;
+    m_dsp->setAudioMuted(keyed);
 }
 
 void SimSignalSource::setScopeStalled(bool stalled)
@@ -77,86 +150,74 @@ void SimSignalSource::setScopeStalled(bool stalled)
     m_scopeStalled = stalled;
 }
 
-QByteArray SimSignalSource::toStereoBytes(const QVector<float>& mono)
-{
-    // AudioEngine::feedAudioData() wants 24 kHz STEREO float32: duplicate each
-    // mono sample into L and R.
-    QByteArray out;
-    out.resize(mono.size() * 2 * static_cast<int>(sizeof(float)));
-    auto* p = reinterpret_cast<float*>(out.data());
-    for (int i = 0; i < mono.size(); ++i) {
-        p[2 * i] = mono[i];
-        p[2 * i + 1] = mono[i];
-    }
-    return out;
-}
-
 void SimSignalSource::onTick()
 {
-    // Emit exactly as many whole frames as REAL elapsed time has earned since
-    // the last tick — the pacing scheme is unchanged from the GUI-thread
-    // original; only the thread it runs on moved (#4878).
     if (!m_clock.isValid()) {
         m_clock.start();
         m_debtNs = 0;
-        return;   // establish the t0 baseline; first frames go out next tick
+        return;
     }
     m_debtNs += m_clock.nsecsElapsed();
     m_clock.restart();
 
     constexpr qint64 kNsPerFrame =
         (static_cast<qint64>(NoiseMixer::kFrameLen) * 1'000'000'000)
-        / NoiseMixer::kSampleRate;   // ~5'333'333 ns
-
-    // Cap the catch-up burst so a long stall (debugger pause, scheduling gap)
-    // can't dump seconds of audio at once; drop the excess debt instead.
-    constexpr int kMaxFramesPerTick = 8;   // ~43 ms — plenty of headroom
+        / NoiseMixer::kSampleRate;
+    constexpr int kMaxFramesPerTick = 8;
     int frames = static_cast<int>(m_debtNs / kNsPerFrame);
     if (frames > kMaxFramesPerTick) {
         frames = kMaxFramesPerTick;
-        m_debtNs = 0;   // resync after a gap rather than spiral
+        m_debtNs = 0;
     } else {
         m_debtNs -= static_cast<qint64>(frames) * kNsPerFrame;
     }
+    for (int i = 0; i < frames; ++i)
+        processFrame();
+}
 
-    for (int i = 0; i < frames; ++i) {
-        // Muted while keyed — a demo radio must never sound live on TX
-        // (Principle VI).
-        const QVector<float> frame = m_keyed
-            ? QVector<float>(NoiseMixer::kFrameLen, 0.0f)
-            : m_audio.mixFrame();
-        const QByteArray stereo = toStereoBytes(frame);
-        if (const auto frame = m_speakerPcm.legacyStereo24(stereo)) {
-            emit audioFrameReady(*frame);
-        }
-        // Per-slice audio too — the TCI receiver channels are fed from
-        // sliceAudioFrameReady (see the SimBackend original for the history).
-        if (const auto frame = m_slicePcm.legacyStereo24(stereo)) {
-            emit sliceAudioFrameReady(kSliceId, *frame);
-        }
+void SimSignalSource::runFramesForTest(int frames)
+{
+    ensureReceiver();
+    for (int i = 0; i < frames; ++i)
+        processFrame();
+}
 
-        // A panadapter row a few times a second (~21 fps at the 5.33 ms
-        // frame). The stallscope fault freezes the spectrum while audio keeps
-        // flowing, to exercise the scope-stall watchdog.
-        if (!m_scopeStalled && ++m_frames % kSpectrumRowEveryNFrames == 0) {
-            constexpr int kBins = 1024;
-            constexpr double kFloorDbm = -120.0;
-            // ±4 kHz around pan 0's center — the same span the synthetic
-            // connect publishes as the pan bandwidth, in Hz. One definition.
-            constexpr double kAudioSpanHz = DemoRadio::kAudioSpanHz;
-            const QVector<float> row =
-                m_audio.spectrum(kBins, kFloorDbm, kAudioSpanHz, kBins / 2);
-            const QByteArray bytes(
-                reinterpret_cast<const char*>(row.constData()),
-                row.size() * static_cast<int>(sizeof(float)));
-            // One row PER LIVE PAN, addressed by index. The mix is computed
-            // once — every demo pan views the same antenna — but each pan
-            // gets its own emission, so the seam carries real multi-pan load
-            // and RadioModel routes rows to the right pane (#4887 phase 4).
-            for (const int pan : m_panIndices)
-                emit spectrumFrameReady(pan, m_session, bytes);
-        }
-    }
+void SimSignalSource::processFrame()
+{
+    if (!m_dsp->isConfigured())
+        return;
+    m_band.fill(m_iq.data(), m_iq.size());
+    // Hl2RxDsp speaks the HPSDR wire convention, the CONJUGATE of analytic
+    // I/Q: it conjugates back for its spectrum and hands the wire to WDSP as
+    // is. Give it the wire, or every sideband mirrors (iq_demo_test).
+    for (std::size_t n = 0; n < m_iq.size(); ++n)
+        m_wire[n] = std::conj(m_iq[n]);
+    m_dsp->processIqBlock(m_wire);
+}
+
+void SimSignalSource::onDspAudio(const std::vector<float>& stereo)
+{
+    QByteArray bytes(reinterpret_cast<const char*>(stereo.data()),
+                     static_cast<qsizetype>(stereo.size() * sizeof(float)));
+    // Keyed: exact silence (Principle VI), not the receiver's decaying tail.
+    if (m_keyed)
+        bytes.fill('\0');
+    if (const auto frame = m_speakerPcm.legacyStereo24(bytes))
+        emit audioFrameReady(*frame);
+    if (const auto frame = m_slicePcm.legacyStereo24(bytes))
+        emit sliceAudioFrameReady(kSliceId, *frame);
+}
+
+void SimSignalSource::onDspSpectrum(const std::vector<float>& binsDbfs)
+{
+    if (m_scopeStalled)
+        return;
+    m_rowBytes.resize(static_cast<qsizetype>(binsDbfs.size() * sizeof(float)));
+    auto* out = reinterpret_cast<float*>(m_rowBytes.data());
+    for (std::size_t i = 0; i < binsDbfs.size(); ++i)
+        out[i] = static_cast<float>(binsDbfs[i] + kSpectrumOffsetDb);
+    for (const int pan : m_panIndices)
+        emit spectrumFrameReady(pan, m_session, m_rowBytes);
 }
 
 void SimSignalSource::setPanIndices(const QList<int>& indices)
@@ -164,17 +225,64 @@ void SimSignalSource::setPanIndices(const QList<int>& indices)
     m_panIndices = indices;
 }
 
+double SimSignalSource::carrierOffsetHz(const QString& mode)
+{
+    const QString u = mode.toUpper();
+    if (u == QLatin1String("CW") || u == QLatin1String("CWU")) return -kCwPitchHz;
+    if (u == QLatin1String("CWL")) return kCwPitchHz;
+    if (u == QLatin1String("RTTY")) return kRttyMarkHz;
+    return 0.0;
+}
+
+bool SimSignalSource::lowerSidebandFamily(const QString& mode)
+{
+    const QString u = mode.toUpper();
+    return u == QLatin1String("LSB") || u == QLatin1String("DIGL")
+        || u == QLatin1String("CWL") || u == QLatin1String("RTTY");
+}
+
+double SimSignalSource::rfForAudioHz(double audioHz) const
+{
+    // Inverse of the demodulator: USB family hears rf - zero, LSB family
+    // zero - rf, where zero = dial + carrierOffsetHz(mode).
+    const double zero = m_vfoHz + carrierOffsetHz(m_mode);
+    return lowerSidebandFamily(m_mode) ? zero - audioHz : zero + audioHz;
+}
+
+void SimSignalSource::landOnDial(NoiseMixer::Channel channel)
+{
+    using C = NoiseMixer::Channel;
+    switch (channel) {
+    case C::Rtty:
+    case C::RttyReversed:
+        // #7420: an RTTY station switched on lands with its upper tone on
+        // the dial (the M line in RTTY mode), then stays put in RF.
+        m_band.setStationHz(channel, m_vfoHz);
+        m_band.restartKeying(channel);
+        break;
+    case C::Voice:
+        m_band.setStationHz(channel, m_vfoHz);
+        break;
+    case C::Cw:
+        m_band.setStationHz(channel, rfForAudioHz(m_audio.channel(C::Cw).hz > 0
+                                                      ? m_audio.channel(C::Cw).hz : 700.0));
+        m_band.restartKeying(channel);
+        break;
+    case C::Birdie:
+        m_band.setStationHz(channel, rfForAudioHz(m_audio.channel(C::Birdie).hz));
+        break;
+    default:
+        break;
+    }
+}
+
 void SimSignalSource::setNoiseEnabled(const QString& channel, bool on)
 {
     bool ok = false;
     const NoiseMixer::Channel c = NoiseMixer::fromName(channel, &ok);
     if (!ok) return;
-    // An RTTY station switched on lands with its upper tone on the dial (the
-    // M line in RTTY mode), then stays put in RF like the birdie (#7420).
-    if (on && (c == NoiseMixer::Channel::Rtty || c == NoiseMixer::Channel::RttyReversed)) {
-        m_rttyUpperMhz = m_sliceFreqMhz;
-        updateRttyFromVfo();
-    }
+    if (on && !m_audio.channel(c).enabled)
+        landOnDial(c);
     m_audio.setEnabled(c, on);
 }
 
@@ -191,98 +299,104 @@ void SimSignalSource::setNoiseKnob(const QString& channel, const QString& knob,
     bool ok = false;
     const NoiseMixer::Channel c = NoiseMixer::fromName(channel, &ok);
     if (!ok) return;
-
-    // The birdie's "hz" knob is an AUDIO pitch the operator dials, but the
-    // birdie itself is anchored to an absolute RF carrier so it behaves like a
-    // real signal under tuning: re-anchor the carrier to (current VFO +
-    // requested pitch) and derive the pitch from there. Writing the knob
-    // straight through would leave the carrier stale and the next VFO nudge
-    // would silently discard what the operator dialled.
-    if (c == NoiseMixer::Channel::Birdie && knob == QLatin1String("hz")) {
-        // Inverse of audioHzForRf(): RTTY puts the dial at the 2125 Hz mark.
-        const double offsetHz = m_rttyMode ? kRttyMarkHz - value : (m_lsb ? -value : value);
-        m_birdieCarrierMhz = m_sliceFreqMhz + offsetHz / 1.0e6;
-        updateBirdieFromVfo();
-        return;
-    }
+    const bool pitchChanged = knob == QLatin1String("hz") && m_audio.channel(c).hz != value;
     m_audio.setKnob(c, knob, value);
+    // The birdie's and CW's "hz" knob is the PITCH the operator wants to hear
+    // it at: re-anchor the carrier in RF so the current demodulation sounds it
+    // there, then it stays put like any station.
+    // The applet re-sends every knob on connect; an unchanged value is not a
+    // request to move the station.
+    if ((c == NoiseMixer::Channel::Birdie || c == NoiseMixer::Channel::Cw) && pitchChanged)
+        m_band.setStationHz(c, rfForAudioHz(value));
 }
 
 void SimSignalSource::loadPreset(const QString& presetName)
 {
+    QList<NoiseMixer::Channel> wasOn;
+    for (NoiseMixer::Channel c : NoiseMixer::allChannels())
+        if (m_audio.channel(c).enabled) wasOn << c;
     m_audio.loadPreset(presetName);
+    for (NoiseMixer::Channel c : NoiseMixer::allChannels())
+        if (m_audio.channel(c).enabled && !wasOn.contains(c)) landOnDial(c);
 }
 
 void SimSignalSource::setAnf(bool on)
 {
-    // Auto-notch: engage → notch the active tonal channels (birdie/cw), which
-    // the mixer identifies via autoNotchTones(). Off → clear.
-    if (on) m_audio.setNotches(m_audio.autoNotchTones());
-    else    m_audio.setNotches({});
+    m_anf = on;
+    m_dsp->setAutoNotch(on, hl2::Hl2RxDsp::kDefaultAnfLevel);
 }
 
 void SimSignalSource::setNb(bool on)
 {
     m_audio.setNoiseBlank(on);
+    m_dsp->setNoiseBlanker(on ? WdspChannel::NoiseBlanker::Impulse : WdspChannel::NoiseBlanker::Off,
+                           50, WdspChannel::NoiseBlankerFill::Zero);
+}
+
+void SimSignalSource::setNr(bool on)
+{
+    m_nr = on;
+    m_dsp->setNoiseReduction(on, hl2::Hl2RxDsp::kDefaultNrLevel);
+}
+
+void SimSignalSource::setFt8Enabled(bool on)
+{
+    m_band.setFt8Enabled(on);
 }
 
 void SimSignalSource::setVfoMhz(double mhz)
 {
-    m_sliceFreqMhz = mhz;
-    updateBirdieFromVfo();
-    updateRttyFromVfo();
+    m_vfoHz = mhz * 1.0e6;
+    applyTuning();
 }
 
-void SimSignalSource::setLowerSideband(bool lsb)
+void SimSignalSource::setMode(const QString& mode)
 {
-    m_lsb = lsb;
-    updateBirdieFromVfo();
-    updateRttyFromVfo();
+    m_mode = mode.toUpper();
+    applyModeAndFilter();
+    applyTuning();
 }
 
-void SimSignalSource::setRttyMode(bool rtty)
+void SimSignalSource::setFilter(int lowHz, int highHz)
 {
-    m_rttyMode = rtty;
-    updateBirdieFromVfo();
-    updateRttyFromVfo();
+    m_filterLowHz = lowHz;
+    m_filterHighHz = highHz;
+    applyModeAndFilter();
+}
+
+void SimSignalSource::setAgc(const QString& mode, int thresholdDb)
+{
+    m_agcMode = wdspAgcFor(mode);
+    // AGC-T is the gain ceiling: a higher threshold lets weaker signals (and
+    // the noise) come up further. 65, the slice default, gives 45 dB.
+    m_agcMaxGainDb = std::clamp(static_cast<double>(thresholdDb) - 20.0, 0.0, 100.0);
+    if (m_dsp->isConfigured())
+        m_dsp->setAgc(m_agcMode, m_agcMaxGainDb);
 }
 
 void SimSignalSource::setPanCenterMhz(double mhz)
 {
-    m_panCenterMhz = mhz;
-    updateBirdieFromVfo();
-    updateRttyFromVfo();
+    m_panCenterHz = mhz * 1.0e6;
+    applyTuning();
 }
 
-double SimSignalSource::audioHzForRf(double rfMhz) const
+void SimSignalSource::applyTuning()
 {
-    // USB: rf - VFO; LSB: VFO - rf; RTTY: lower sideband with the dial at the
-    // 2125 Hz mark (FlexLib's rtty_mark; the demo refuses `rtty mark`, #7121),
-    // so a tone 170 Hz below the dial sounds at 2295 Hz. 0 = not audible.
-    static constexpr double kMinAudibleHz = 50.0;    // below: zero-beat
-    static constexpr double kMaxAudibleHz = 6000.0;  // generous passband,
-                                                     // inside 12 kHz Nyquist
-    const double offsetHz = (rfMhz - m_sliceFreqMhz) * 1.0e6;
-    const double audioHz = m_rttyMode ? kRttyMarkHz - offsetHz
-                                      : (m_lsb ? -offsetHz : offsetHz);
-    return (audioHz >= kMinAudibleHz && audioHz <= kMaxAudibleHz) ? audioHz : 0.0;
+    m_band.setCenterHz(m_panCenterHz);
+    if (!m_dsp->isConfigured())
+        return;
+    m_dsp->setShift(m_vfoHz - m_panCenterHz + carrierOffsetHz(m_mode));
 }
 
-void SimSignalSource::updateRttyFromVfo()
+void SimSignalSource::applyModeAndFilter()
 {
-    const double lowerMhz = m_rttyUpperMhz - NoiseMixer::kRttyShiftHz / 1.0e6;
-    m_audio.setRttyTones(audioHzForRf(m_rttyUpperMhz), audioHzForRf(lowerMhz),
-                         (m_rttyUpperMhz - m_panCenterMhz) * 1.0e6,
-                         (lowerMhz - m_panCenterMhz) * 1.0e6);
-}
-
-void SimSignalSource::updateBirdieFromVfo()
-{
-    // The pitch follows the dial and the demodulation; the waterfall draws the
-    // carrier where it is in RF, relative to the pan center (#7420).
-    m_audio.setKnob(NoiseMixer::Channel::Birdie, QStringLiteral("hz"),
-                    audioHzForRf(m_birdieCarrierMhz));
-    m_audio.setBirdieRfOffsetHz((m_birdieCarrierMhz - m_panCenterMhz) * 1.0e6);
+    if (!m_dsp->isConfigured())
+        return;
+    // Mode first: SetRXAMode rebuilds the passband from WDSP's own idea of
+    // the mode, so the filter is re-applied after it.
+    m_dsp->setMode(wdspModeFor(m_mode));
+    const double offset = carrierOffsetHz(m_mode);
+    m_dsp->setFilter(m_filterLowHz - offset, m_filterHighHz - offset);
 }
 
 }  // namespace AetherSDR

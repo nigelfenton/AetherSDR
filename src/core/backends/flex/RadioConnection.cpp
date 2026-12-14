@@ -182,11 +182,10 @@ void RadioConnection::startSyntheticDemoConnect()
             if (!m_syntheticDemo || generation != m_sessionGeneration)
                 return;   // disconnected, or a newer demo session took over
             emitSyntheticStatus(QStringLiteral(
-                // The 8 kHz span is kPanBandwidthMhz — the same constant
-                // SimBackend and SimSignalSource publish, so the pan width and
-                // the spectrum row cannot drift apart. 'g'/6 renders 0.008 as
-                // "0.008" and keeps a future 0.0125 intact; 'f'/3 would round it
-                // to "0.013". (RFC #4288 — birdie fix.)
+                // The span is kPanBandwidthMhz — the demo's I/Q rate, the same
+                // constant SimBackend publishes, so the pan width and the
+                // spectrum row cannot drift apart. 'g'/6 keeps a value such as
+                // 0.0125 intact; 'f'/3 would round it. (RFC #4288)
                 "SDE300001|display pan 0x40000000 client_handle=0xDE300001 "
                 "waterfall=0x42000000 center=14.100 bandwidth=%1 "
                 "min_dbm=-140 max_dbm=-20 x_pixels=1024 y_pixels=700 fps=25 "

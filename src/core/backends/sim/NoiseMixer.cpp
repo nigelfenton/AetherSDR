@@ -228,10 +228,17 @@ void NoiseMixer::genCw(const ChannelState& c, float* out)
 
 void NoiseMixer::loadVoiceClip()
 {
-    // Read the bundled 24 kHz mono 16-bit PCM clip once, into float samples.
     m_voiceLoaded = true;   // set even on failure so we don't retry every frame
+    m_voiceSamples = readVoiceClip();
+}
+
+std::vector<float> NoiseMixer::readVoiceClip()
+{
+    // Read the bundled 24 kHz mono 16-bit PCM clip into float samples. Shared
+    // with IqBandScene, which modulates the same clip as an SSB station.
+    std::vector<float> samples;
     QFile f(QStringLiteral(":/demo_voice.wav"));
-    if (!f.open(QIODevice::ReadOnly)) return;
+    if (!f.open(QIODevice::ReadOnly)) return samples;
     const QByteArray raw = f.readAll();
 
     // Minimal RIFF/WAVE parse: WALK the chunk list to find "data", rather than
@@ -251,7 +258,7 @@ void NoiseMixer::loadVoiceClip()
     // "RIFF" <size> "WAVE", then a sequence of <id><size><payload>, each chunk
     // padded to an even length.
     if (raw.size() < 12 || !raw.startsWith("RIFF") || raw.mid(8, 4) != "WAVE")
-        return;
+        return samples;
 
     auto u16 = [&raw](int off) -> quint16 {
         return static_cast<quint16>(static_cast<quint8>(raw[off]))
@@ -273,7 +280,7 @@ void NoiseMixer::loadVoiceClip()
             // differently-sampled clip would otherwise be read as garbage or play
             // at the wrong pitch rather than being rejected. Bundled asset today,
             // but this is the code path any replacement asset lands on.
-            if (len < 16) return;
+            if (len < 16) return samples;
             const quint16 format   = u16(payload);        // 1 == WAVE_FORMAT_PCM
             const quint16 channels = u16(payload + 2);
             const quint32 rate     = u32(payload + 4);
@@ -283,7 +290,7 @@ void NoiseMixer::loadVoiceClip()
                 qWarning("NoiseMixer: voice clip must be mono 16-bit PCM @ %d Hz "
                          "(got format=%u ch=%u bits=%u rate=%u) - not loaded",
                          kSampleRate, format, channels, bits, rate);
-                return;
+                return samples;
             }
             haveFmt = true;
         } else if (id == "data") {
@@ -293,13 +300,14 @@ void NoiseMixer::loadVoiceClip()
         }
         pos = payload + static_cast<int>(len + (len & 1));   // chunks are word-aligned
     }
-    if (!haveFmt || dataOff < 0 || dataLen < 2) return;
+    if (!haveFmt || dataOff < 0 || dataLen < 2) return samples;
 
     const int nSamples = static_cast<int>(dataLen / 2);
-    m_voiceSamples.resize(nSamples);
+    samples.resize(nSamples);
     const auto* s = reinterpret_cast<const qint16*>(raw.constData() + dataOff);
     for (int i = 0; i < nSamples; ++i)
-        m_voiceSamples[i] = static_cast<float>(s[i]) / 32768.0f;
+        samples[i] = static_cast<float>(s[i]) / 32768.0f;
+    return samples;
 }
 
 void NoiseMixer::genVoice(const ChannelState&, float* out)

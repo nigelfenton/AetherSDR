@@ -180,6 +180,7 @@ private:
     void pushPanIndicesToSource();
     void pushPanCenterToSource(double mhz);
     double m_sliceFreqMhz{14.100};   // default: 20 m, a lively demo band
+    double m_panCenterMhz{14.100};   // = the demo receiver's NCO
     QString m_sliceMode{QStringLiteral("USB")};
     int    m_filterLowHz{100};
     int    m_filterHighHz{2900};
@@ -212,12 +213,9 @@ public:
 
 private:
     static constexpr int kPanId = 0;
-    // Demo pan span (MHz) = 8 kHz. This, the wire "display pan …
-    // bandwidth=" field (RadioConnection) and the spectrum span kAudioSpanHz in
-    // SimSignalSource are three publications of ONE value, and they are now
-    // derived from it rather than kept in step by hand — the spectrum row is the
-    // audio scene, and AE stretches it across this pan width, so a mismatch puts
-    // the birdie at the wrong frequency / outside the passband. (RFC #4288)
+    // Demo pan span (MHz) = the I/Q rate, 96 kHz. This and the wire "display
+    // pan … bandwidth=" field (RadioConnection) are publications of ONE value
+    // (DemoRadio::kPanBandwidthMhz): the spectrum row is the FFT of the I/Q.
     static constexpr double kDemoPanBandwidthMhz = DemoRadio::kPanBandwidthMhz;
 
     // ---- Path B owned wire objects (synthetic-demo mode) ----

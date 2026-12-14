@@ -4036,15 +4036,23 @@ set_tests_properties(workspace_controller_test PROPERTIES
 # Demo RX engine on a worker thread (#4878) — the generator's thread affinity,
 # 24 kHz long-run pacing on a coarse timer, keyed-mute, stallscope, and queued
 # controls. Pure QObject + event loop; no widgets, no radio.
-add_executable(sim_signal_source_test
-    tests/sim_signal_source_test.cpp
-    src/core/backends/sim/SimSignalSource.cpp
-    src/core/backends/sim/NoiseMixer.cpp
-)
+# Since the I/Q band demo the source runs Hl2RxDsp (WDSP), so it links
+# aethercore rather than a hand-picked source list.
+add_executable(sim_signal_source_test tests/sim_signal_source_test.cpp)
 target_include_directories(sim_signal_source_test PRIVATE src)
-target_link_libraries(sim_signal_source_test PRIVATE Qt6::Core Qt6::Test)
+target_link_libraries(sim_signal_source_test PRIVATE aethercore Qt6::Core Qt6::Test)
 set_target_properties(sim_signal_source_test PROPERTIES AUTOMOC ON)
 add_test(NAME sim_signal_source_test COMMAND sim_signal_source_test)
+
+# I/Q band demo: the synthetic band through the real WDSP receiver. Pins the
+# sideband convention (a USB station is heard in USB and not LSB, and draws
+# above the centre), the filter, station on/off in both spectrum and audio,
+# and the dBm calibration of the row and the S-meter.
+qt_add_resources(IQ_DEMO_TEST_RESOURCES tests/rnnoise_filter_test.qrc)
+add_executable(iq_demo_test tests/iq_demo_test.cpp ${IQ_DEMO_TEST_RESOURCES})
+target_include_directories(iq_demo_test PRIVATE src)
+target_link_libraries(iq_demo_test PRIVATE aethercore Qt6::Core)
+add_test(NAME iq_demo_test COMMAND iq_demo_test)
 
 # KiwiSDR band-recall re-bind policy (#4158) — header-only, pure logic.
 add_executable(kiwi_rebind_tracker_test tests/kiwi_rebind_tracker_test.cpp)

@@ -77,7 +77,8 @@ struct SimReceiveContractTestAccess {
     {
         bool enabled = false;
         QMetaObject::invokeMethod(backend.m_signalSource, [&] {
-            enabled = backend.m_signalSource->m_audio.noiseBlank();
+            // The WDSP receiver that demodulates the demo band (I/Q band demo).
+            enabled = backend.m_signalSource->m_dsp->noiseBlankerEnabled();
         }, Qt::BlockingQueuedConnection);
         return enabled;
     }
@@ -85,15 +86,21 @@ struct SimReceiveContractTestAccess {
     {
         double energy = 0;
         QMetaObject::invokeMethod(backend.m_signalSource, [&] {
-            // The real generator, on its own thread. Settle the notch before
-            // measuring, without a clock, sound device or synthetic peer.
-            NoiseMixer& mixer = backend.m_signalSource->m_audio;
-            for (int frame = 0; frame < 100; ++frame) {
-                const QVector<float> samples = mixer.mixFrame();
-                if (frame >= 50) {
-                    for (float sample : samples) { energy += double(sample) * sample; }
-                }
-            }
+            // The real receive chain, on its own thread: the band generator
+            // through the WDSP receiver, run without a clock or sound device.
+            // Settle the notch before measuring.
+            SimSignalSource* src = backend.m_signalSource;
+            bool measuring = false;
+            const auto tap = QObject::connect(src->m_dsp, &hl2::Hl2RxDsp::audioReady, src,
+                [&](const std::vector<float>& stereo) {
+                    if (measuring) {
+                        for (float sample : stereo) { energy += double(sample) * sample; }
+                    }
+                }, Qt::DirectConnection);
+            src->runFramesForTest(600);
+            measuring = true;
+            src->runFramesForTest(200);
+            QObject::disconnect(tap);
         }, Qt::BlockingQueuedConnection);
         return energy;
     }
@@ -141,7 +148,7 @@ const std::array kFamilies{
     Family{"hl2", make<hl2::Hl2Backend>, true, true, "pre-connect receiver configuration (not DSP completion)"},
     Family{"icom", make<icom::IcomCivBackend>, false, false, "scheduled CI-V + independent frame decode"},
     Family{"anan", make<anan::AnanBackend>, true, true, "pre-connect receiver configuration (not DSP completion)"},
-    Family{"sim", make<SimBackend>, true, false, "production Demo session state (not hardware/filter DSP)"},
+    Family{"sim", make<SimBackend>, true, true, "production Demo session state (WDSP receiver on a synthetic band)"},
 #ifdef AETHER_BACKEND_RTL
     Family{"rtl", make<rtl::RtlSdrBackend>, true, true, "cold refusal only; USB/DDC dispatch not covered"},
 #else
@@ -161,8 +168,11 @@ SliceDelta last(const QSignalSpy& observations)
 // refuses Lock view, so a dropped declaration disables it with no other symptom.
 double expectedPanViewHold(const char* family)
 {
-    if (std::strcmp(family, "flex") == 0 || std::strcmp(family, "sim") == 0) {
+    if (std::strcmp(family, "flex") == 0) {
         return 1.0;
+    }
+    if (std::strcmp(family, "sim") == 0) {
+        return 0.9;  // the demo receiver's NCO is its pan centre (I/Q band demo)
     }
     if (std::strcmp(family, "hl2") == 0) {
         return 0.8;  // Hl2Backend::kUsablePassbandFraction
@@ -772,6 +782,10 @@ void demoAndColdRefusal()
     for (NoiseMixer::Channel channel : NoiseMixer::allChannels()) {
         backend.setDemoNoiseEnabled(NoiseMixer::name(channel), false);
     }
+    // The Demo slice is demodulated by a real receiver since the I/Q band
+    // demo: put it in a mode whose passband hears the birdie before asking
+    // ANF to notch it (the session above left LSB with a USB-shaped filter).
+    backend.setSliceMode(0, QStringLiteral("USB"));
     backend.setDemoNoiseEnabled(QStringLiteral("birdie"), true);
     backend.setDemoNoiseKnob(QStringLiteral("birdie"), QStringLiteral("hz"), 1200);
     backend.setDemoNoiseLevel(QStringLiteral("birdie"), -12);
@@ -785,7 +799,8 @@ void demoAndColdRefusal()
               == ReceiveDispatch::Dispatched && last(observations).anf == true,
           "Demo typed ANF retains its supported synthetic observation");
     const double afterNotch = SimReceiveContractTestAccess::toneEnergy(backend);
-    check(beforeNotch > 1 && afterNotch < beforeNotch * 0.1,
+    std::printf("Demo tone energy: ANF off %.3g, ANF on %.3g\n", beforeNotch, afterNotch);
+    check(beforeNotch > 1e-3 && afterNotch < beforeNotch * 0.1,
           "Demo ANF changes actual generator samples, not only a copied status flag");
     backend.requestSliceDsp(0, {SliceDspRequest::Feature::Anf, SliceDspRequest::Field::Enabled, false, 50});
     check(SimReceiveContractTestAccess::toneEnergy(backend) > beforeNotch * 0.9,

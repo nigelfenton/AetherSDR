@@ -19,6 +19,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <iostream>
 #include <utility>
 
@@ -173,69 +174,60 @@ int main(int argc, char** argv)
            rx.spectrum == 0 && rx.audio > 5);
 
     // ── RF-anchored signals are drawn where they are in RF (#7420) ───────
-    // The birdie is a carrier at 14.1012 MHz. With the pan centered at 14.100 it
-    // is drawn 1200 Hz right of the center whatever the dial and sideband: USB
-    // and LSB with the dial off the center, RTTY with the dial on it.
+    // Since the I/Q band demo the row is the FFT of the band, so a carrier is
+    // drawn at its RF frequency whatever the dial and the mode. The birdie is
+    // a carrier at 14.1012 MHz; with the pan centred on 14.100 it is drawn
+    // 1200 Hz right of centre in USB and LSB with the dial off the centre and
+    // in RTTY with the dial on it.
     QMetaObject::invokeMethod(src, [src] {
         src->setScopeStalled(false);
         src->setNoiseEnabled(QStringLiteral("pink"), false);
+        src->setNoiseEnabled(QStringLiteral("voice"), false);
+        src->setNoiseEnabled(QStringLiteral("cw"), false);
+        src->setNoiseEnabled(QStringLiteral("rtty"), false);
+        src->setFt8Enabled(false);
         src->setPanCenterMhz(14.100);
+        src->setNoiseEnabled(QStringLiteral("birdie"), false);
+        src->setMode(QStringLiteral("USB"));
+        src->setFilter(100, 2900);
+        src->setVfoMhz(14.100);
+        src->setNoiseKnob(QStringLiteral("birdie"), QStringLiteral("hz"), 1200.0);
+        src->setNoiseEnabled(QStringLiteral("birdie"), true);
     }, Qt::QueuedConnection);
-    const int kBins = 1024;
-    const double hzPerBin = AetherSDR::DemoRadio::kAudioSpanHz / kBins;
-    const int birdieBin = static_cast<int>(kBins / 2 + 1200.0 / hzPerBin);
+    const int kBins = SimSignalSource::kFftSize;
+    const double hzPerBin = AetherSDR::DemoRadio::kPanBandwidthMhz * 1e6 / kBins;
+    auto near = [](int bin, double want) { return bin >= 0 && std::fabs(bin - want) <= 1.0; };
+    const double birdieBin = kBins / 2 + 1200.0 / hzPerBin;
     auto peakBinAfter = [&](auto apply) {
         QMetaObject::invokeMethod(src, apply, Qt::QueuedConnection);
-        waitFor([&] { return false; }, 120);           // let the queued change land
+        waitFor([&] { return false; }, 120);
         rx.spectrum = 0;
-        waitFor([&] { return rx.spectrum > 3; }, 1000);  // a row drawn after it
+        waitFor([&] { return rx.spectrum > 3; }, 1000);
         const auto* bins = reinterpret_cast<const float*>(rx.lastSpectrum.constData());
         const int n = rx.lastSpectrum.size() / int(sizeof(float));
         return n == kBins ? int(std::max_element(bins, bins + n) - bins) : -1;
     };
-    const int usb = peakBinAfter([src] { src->setRttyMode(false); src->setLowerSideband(false); src->setVfoMhz(14.1006); });
-    const int lsb = peakBinAfter([src] { src->setLowerSideband(true); src->setVfoMhz(14.1018); });
-    const int rtty = peakBinAfter([src] { src->setRttyMode(true); src->setVfoMhz(14.100); });
-    std::printf("birdie peak bins: USB %d, LSB %d, RTTY %d (expected %d)\n", usb, lsb, rtty, birdieBin);
-    report("USB, dial off the pan center: the birdie is drawn at its RF frequency", usb == birdieBin);
-    report("LSB, dial off the pan center: the birdie is drawn at its RF frequency", lsb == birdieBin);
-    report("RTTY mode: the birdie is drawn at its RF frequency", rtty == birdieBin);
+    const int usb = peakBinAfter([src] { src->setMode(QStringLiteral("USB")); src->setFilter(100, 2900); src->setVfoMhz(14.1006); });
+    const int lsb = peakBinAfter([src] { src->setMode(QStringLiteral("LSB")); src->setFilter(-2900, -100); src->setVfoMhz(14.1018); });
+    const int rtty = peakBinAfter([src] { src->setMode(QStringLiteral("RTTY")); src->setFilter(-285, 115); src->setVfoMhz(14.100); });
+    std::printf("birdie peak bins: USB %d, LSB %d, RTTY %d (expected %.1f)\n", usb, lsb, rtty, birdieBin);
+    report("USB, dial off the pan center: the birdie is drawn at its RF frequency", near(usb, birdieBin));
+    report("LSB, dial off the pan center: the birdie is drawn at its RF frequency", near(lsb, birdieBin));
+    report("RTTY mode: the birdie is drawn at its RF frequency", near(rtty, birdieBin));
     const int offCenter = peakBinAfter([src] {
-        src->setRttyMode(false); src->setLowerSideband(false); src->setVfoMhz(14.100); src->setPanCenterMhz(14.0995); });
-    const int offCenterBin = static_cast<int>(kBins / 2 + 1700.0 / hzPerBin);
-    report("pan center away from 14.100: the birdie is drawn at its RF frequency", offCenter == offCenterBin);
-
-    // ANF in RTTY mode carves the birdie where it is drawn, and nothing at its
-    // audio pitch (2125 - 1200 = 925 Hz), where it is not. Pink noise keeps
-    // every uncarved bin above the floor.
+        src->setMode(QStringLiteral("USB")); src->setFilter(100, 2900); src->setVfoMhz(14.100); src->setPanCenterMhz(14.0995); });
+    report("pan center away from 14.100: the birdie is drawn at its RF frequency",
+           near(offCenter, kBins / 2 + 1700.0 / hzPerBin));
     QMetaObject::invokeMethod(src, [src] {
-        src->setPanCenterMhz(14.100); src->setLowerSideband(true); src->setRttyMode(true); src->setVfoMhz(14.100);
-        src->setNoiseEnabled(QStringLiteral("pink"), true);
-        src->setAnf(true);
-    }, Qt::QueuedConnection);
-    waitFor([&] { return false; }, 300);
-    rx.spectrum = 0;
-    waitFor([&] { return rx.spectrum > 3; }, 1000);
-    {
-        const auto* bins = reinterpret_cast<const float*>(rx.lastSpectrum.constData());
-        const int n = rx.lastSpectrum.size() / int(sizeof(float));
-        const int pitchBin = static_cast<int>(kBins / 2 + 925.0 / hzPerBin);
-        const float lowest = n == kBins ? *std::min_element(bins, bins + n) : 0.0f;
-        report("ANF in RTTY mode: nothing is carved at the birdie's audio pitch",
-               n == kBins && bins[pitchBin] > lowest);
-        report("ANF in RTTY mode: the birdie's notch is carved where it is drawn",
-               n == kBins && bins[birdieBin] == lowest);
-    }
-    QMetaObject::invokeMethod(src, [src] {
-        src->setAnf(false);
-        src->setNoiseEnabled(QStringLiteral("pink"), false);
+        src->setPanCenterMhz(14.100);
+        src->setNoiseEnabled(QStringLiteral("birdie"), false);
     }, Qt::QueuedConnection);
     waitFor([&] { return false; }, 120);
 
     // ── RTTY stations: which tone is mark (#7420) ─────────────────────────
-    // A station keys 1 s of idle mark when switched on. In RTTY mode with the
-    // dial on its upper tone, "rtty" (mark on the upper tone) sounds at
-    // 2125 Hz and "rtty-rev" (mark on the lower tone) at 2295 Hz.
+    // A station keys 1 s of idle mark when switched on, landing with its
+    // upper tone on the dial. In RTTY mode "rtty" (mark on the upper tone)
+    // sounds at 2125 Hz and "rtty-rev" (mark on the lower tone) at 2295 Hz.
     auto power = [](const QVector<float>& x, double hz) {
         const double w = 2.0 * 3.141592653589793 * hz / 24000.0, c = 2.0 * std::cos(w);
         double s1 = 0.0, s2 = 0.0;
@@ -244,7 +236,8 @@ int main(int argc, char** argv)
     };
     auto idleMarkPowers = [&](const char* station) {
         QMetaObject::invokeMethod(src, [src, station] {
-            src->setPanCenterMhz(14.100); src->setLowerSideband(true); src->setRttyMode(true); src->setVfoMhz(14.100);
+            src->setPanCenterMhz(14.100); src->setMode(QStringLiteral("RTTY")); src->setFilter(-285, 115);
+            src->setVfoMhz(14.100);
             src->setNoiseEnabled(QStringLiteral("birdie"), false);
             src->setNoiseEnabled(QStringLiteral("rtty"), false);
             src->setNoiseEnabled(QStringLiteral("rtty-rev"), false);
@@ -252,7 +245,7 @@ int main(int argc, char** argv)
         }, Qt::QueuedConnection);
         waitFor([&] { return false; }, 80);
         rx.audioTail.clear();
-        waitFor([&] { return false; }, 300);   // well inside the 1 s of idle mark
+        waitFor([&] { return false; }, 300);
         return std::pair{power(rx.audioTail, 2125.0), power(rx.audioTail, 2295.0)};
     };
     const auto normal = idleMarkPowers("rtty");
@@ -261,8 +254,7 @@ int main(int argc, char** argv)
     report("RTTY reversed: idle mark sounds at 2295 Hz in RTTY mode", reversed.second > 10.0 * reversed.first);
     QMetaObject::invokeMethod(src, [src] {
         src->setNoiseEnabled(QStringLiteral("rtty-rev"), false);
-        src->setNoiseEnabled(QStringLiteral("birdie"), true);
-        src->setRttyMode(false); src->setLowerSideband(false); src->setVfoMhz(14.100); src->setPanCenterMhz(14.100);
+        src->setMode(QStringLiteral("USB")); src->setFilter(100, 2900); src->setVfoMhz(14.100);
     }, Qt::QueuedConnection);
 
     // ── A queued noise control lands (no crash, still producing) ─────────
@@ -270,7 +262,7 @@ int main(int argc, char** argv)
         src->setNoiseEnabled(QStringLiteral("white"), true);
         src->setNoiseLevel(QStringLiteral("white"), -30.0);
         src->setVfoMhz(7.074);
-        src->setLowerSideband(true);
+        src->setMode(QStringLiteral("LSB"));
     }, Qt::QueuedConnection);
     rx.audio = 0;
     report("controls apply on the worker without disturbing the stream",

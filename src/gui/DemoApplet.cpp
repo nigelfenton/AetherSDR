@@ -17,7 +17,8 @@ namespace {
 // min, max, default}. Kept in sync with NoiseMixer's channels. defaultOn +
 // defaultLevel define the STARTUP scene — the applet is the single source of
 // truth for it and pushes this state to the engine on show, so controls and
-// audio can never drift. (Pink floor + a 1200 Hz birdie: shows off NR + notch.)
+// audio can never drift. (A noise floor with a phone station on the dial and
+// CW and RTTY stations further down the band: the I/Q band demo's 20 m.)
 struct RowSpec {
     const char* channel;
     const char* label;
@@ -31,17 +32,17 @@ struct RowSpec {
 // The tips teach a newcomer what each sound IS on a real band — cause first,
 // then what to do about it — so playing with the demo doubles as an HF primer.
 const RowSpec kRows[] = {
-    {"cw",         "CW tone",        "hz",   "Hz",  300, 1200, 700,  false, -16,
+    {"cw",         "CW tone",        "hz",   "Hz",  300, 1200, 700,  true,  -18,
      "A Morse code signal — a wanted signal. Your filters and notch should spare this one."},
-    {"voice",      "Voice (speech)", "",     "",    0, 0, 0,          false, -10,
+    {"voice",      "Voice (speech)", "",     "",    0, 0, 0,          true,  -6,
      "An SSB voice signal — the wanted audio that noise reduction must preserve, not scrub."},
-    {"rtty",       "RTTY normal",    "",     "",    0, 0, 0,          false, -16,
+    {"rtty",       "RTTY normal",    "",     "",    0, 0, 0,          true,  -20,
      "A test RTTY station sending the usual way: mark on the higher RF frequency, space 170 Hz below it. Switched on, it is placed on the dial, and heard in RTTY mode."},
     {"rtty-rev",   "RTTY reversed",  "",     "",    0, 0, 0,          false, -16,
      "The same station sending mark and space the other way round, as some stations do: mark on the lower RF frequency, space 170 Hz above it."},
     {"white",      "White / AWGN",   "",     "",    0, 0, 0,         false, -26,
      "Flat thermal noise from the receiver itself — the baseline hiss that sets how weak a signal you can hear."},
-    {"pink",       "Pink / hiss",    "",     "",    0, 0, 0,         true,  -22,
+    {"pink",       "Pink / hiss",    "",     "",    0, 0, 0,         true,  -28,
      "Atmospheric band noise, strongest on the low bands — the ever-present hiss behind every HF signal."},
     {"qrn",        "QRN crackle",    "rate", "i/s", 1, 60, 12,       false, -18,
      "Lightning static from distant thunderstorms — worse in summer and on 160/80/40 m. A noise blanker helps."},
@@ -49,7 +50,7 @@ const RowSpec kRows[] = {
      "Mains buzz (50/60 Hz plus harmonics) — typically caused by proximity to power lines or arcing insulators."},
     {"crashes",    "Static crash",   "rate", "c/s", 1, 30, 4,       false, -16,  // rate stored val/10
      "Loud crashes from a nearby storm front — the bursts that ride over everything when weather is close."},
-    {"birdie",     "Birdie carrier", "hz",   "Hz",  300, 3000, 1200, true, -18,
+    {"birdie",     "Birdie carrier", "hz",   "Hz",  300, 3000, 1200, false, -18,
      "A steady unwanted carrier (heterodyne), often a spur from nearby electronics — the classic notch-filter target."},
     {"hash",       "SMPS hash",      "prf",  "Hz",  30, 400, 120,    false, -24,
      "Broadband hash from switch-mode power supplies — phone chargers, LED lamps, solar inverters near the antenna."},
