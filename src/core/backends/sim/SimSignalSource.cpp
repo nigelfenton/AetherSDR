@@ -63,6 +63,22 @@ SimSignalSource::SimSignalSource(QObject* parent) : QObject(parent), m_band(&m_a
     m_band.setCenterHz(m_panCenterHz);
     m_band.placeAround(m_vfoHz);
 
+    // A recorded take as the antenna (RFC #7880 prototype). It must be at the
+    // demo's own rate; anything else is refused and the synthetic band stays.
+    const QString takePath = qEnvironmentVariable("AETHER_DEMO_IQ_FILE");
+    if (!takePath.isEmpty()) {
+        auto file = std::make_unique<IqFileSource>();
+        QString error;
+        if (file->open(takePath, IqBandScene::kSampleRateHz, &error)) {
+            qInfo().noquote() << "demo antenna: recorded take" << takePath
+                                     << "centre" << file->centerHz() << "Hz";
+            m_file = std::move(file);
+            m_source = m_file.get();
+        } else {
+            qWarning().noquote() << "demo antenna: cannot play" << takePath << "-" << error;
+        }
+    }
+
     // The receiver is a child, so it follows us to the worker. Its WDSP
     // channel is built on first startSession(), on the worker.
     m_dsp = new hl2::Hl2RxDsp(this);
@@ -188,7 +204,7 @@ void SimSignalSource::processFrame()
 {
     if (!m_dsp->isConfigured())
         return;
-    m_band.fill(m_iq.data(), m_iq.size());
+    m_source->fill(m_iq.data(), m_iq.size());
     // Hl2RxDsp speaks the HPSDR wire convention, the CONJUGATE of analytic
     // I/Q: it conjugates back for its spectrum and hands the wire to WDSP as
     // is. Give it the wire, or every sideband mirrors (iq_demo_test).
@@ -389,7 +405,9 @@ void SimSignalSource::applyTuning()
     m_band.setCenterHz(m_panCenterHz);
     if (!m_dsp->isConfigured())
         return;
-    m_dsp->setShift(m_vfoHz - m_panCenterHz + carrierOffsetHz(m_mode));
+    // The shift is measured from where the antenna really is: a recorded take
+    // stays on the centre it was made on, whatever the pan says.
+    m_dsp->setShift(m_vfoHz - m_source->centerHz() + carrierOffsetHz(m_mode));
 }
 
 void SimSignalSource::applyModeAndFilter()

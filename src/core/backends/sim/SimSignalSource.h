@@ -11,10 +11,12 @@
 #include <QVector>
 
 #include <complex>
+#include <memory>
 #include <vector>
 
 #include "core/backends/hl2/Hl2Spectrum.h"
 #include "core/backends/sim/IqBandScene.h"
+#include "core/backends/sim/IqFileSource.h"
 #include "core/backends/sim/NoiseMixer.h"
 
 namespace AetherSDR {
@@ -132,6 +134,9 @@ private:
 
     NoiseMixer    m_audio;   // the scene's STATE: channel on/off, levels, knobs, presets
     IqBandScene   m_band;
+    // AETHER_DEMO_IQ_FILE: a recorded take replaces the synthetic band (RFC #7880).
+    std::unique_ptr<IqFileSource> m_file;
+    IqSource*     m_source{&m_band};
     hl2::Hl2RxDsp* m_dsp{nullptr};   // child: rides moveToThread with us
     QTimer        m_timer;
     QElapsedTimer m_clock;
