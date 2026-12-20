@@ -81,8 +81,9 @@ void IqFileSource::readLooping(std::complex<float>* out, std::size_t count)
 void IqFileSource::designFilter(double offsetHz)
 {
     const double fs = m_reader.sampleRateHz();
-    const double lo = std::max(-fs / 2.0, -fs / 2.0 - offsetHz) + kEdgeGuardHz;
-    const double hi = std::min(fs / 2.0, fs / 2.0 - offsetHz) - kEdgeGuardHz;
+    const double guard = kEdgeGuardFraction * fs;
+    const double lo = std::max(-fs / 2.0, -fs / 2.0 - offsetHz) + guard;
+    const double hi = std::min(fs / 2.0, fs / 2.0 - offsetHz) - guard;
     m_taps.assign(kTaps, {});
     m_filterOffsetHz = offsetHz;
     m_filterValid = true;

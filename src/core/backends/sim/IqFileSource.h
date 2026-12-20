@@ -42,8 +42,10 @@ public:
 
     // Taps in the band-limiting filter (odd, linear phase).
     static constexpr int kTaps = 255;
-    // Kept clear of the take's band edge, where the radio's own filter rolls off.
-    static constexpr double kEdgeGuardHz = 4500.0;   // a Flex DAX IQ stream rolls off over its last ~4 kHz
+    // Kept clear of the take's band edge, where the radio's own filter rolls
+    // off: measured on Flex DAX IQ, -3 dB about 7 kHz in at 96k and 14 kHz in
+    // at 192k, so the guard scales with the rate.
+    static constexpr double kEdgeGuardFraction = 0.08;
 
 private:
     void readLooping(std::complex<float>* out, std::size_t count);
