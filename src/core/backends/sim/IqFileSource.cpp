@@ -1,8 +1,13 @@
 #include "core/backends/sim/IqFileSource.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace AetherSDR {
+
+namespace {
+constexpr double kTwoPi = 6.283185307179586;
+}
 
 bool IqFileSource::open(const QString& cf32Path, int requiredRateHz, QString* error)
 {
@@ -22,10 +27,12 @@ bool IqFileSource::open(const QString& cf32Path, int requiredRateHz, QString* er
         m_reader.close();
         return false;
     }
+    m_centerHz = m_reader.centreAt(0);
+    m_history.assign(kTaps - 1, {});
     return true;
 }
 
-void IqFileSource::fill(std::complex<float>* out, std::size_t count)
+void IqFileSource::readLooping(std::complex<float>* out, std::size_t count)
 {
     std::size_t done = 0;
     bool rewound = false;
@@ -41,10 +48,82 @@ void IqFileSource::fill(std::complex<float>* out, std::size_t count)
             }
             ++m_loops;
             rewound = true;
-        } else {
-            rewound = false;
         }
     }
+}
+
+// A complex band-pass that keeps only what the take really covers after the
+// mix. Mixing by -offset moves the take's band [-fs/2, fs/2] to
+// [-fs/2 - offset, fs/2 - offset]; the part beyond +/-fs/2 wraps round, and it
+// lands exactly where the take has nothing to show. The pass band is the
+// overlap of the moved band with the output, less a guard at each edge.
+void IqFileSource::designFilter(double offsetHz)
+{
+    const double fs = m_reader.sampleRateHz();
+    const double lo = std::max(-fs / 2.0, -fs / 2.0 - offsetHz) + kEdgeGuardHz;
+    const double hi = std::min(fs / 2.0, fs / 2.0 - offsetHz) - kEdgeGuardHz;
+    m_taps.assign(kTaps, {});
+    m_filterOffsetHz = offsetHz;
+    m_filterValid = true;
+    if (hi <= lo)
+        return;   // nothing of the take in view: all taps zero
+    const double centre = (lo + hi) / 2.0;
+    const double half = (hi - lo) / 2.0;   // low-pass half-width
+    const int mid = kTaps / 2;
+    for (int n = 0; n < kTaps; ++n) {
+        const int k = n - mid;
+        const double x = kTwoPi * half / fs * k;
+        const double lp = (k == 0) ? 2.0 * half / fs : std::sin(x) / (kTwoPi / 2.0 * k);
+        const double w = 0.42 - 0.5 * std::cos(kTwoPi * n / (kTaps - 1))
+                         + 0.08 * std::cos(2.0 * kTwoPi * n / (kTaps - 1));   // Blackman
+        const double ph = kTwoPi * centre / fs * k;
+        m_taps[n] = std::complex<float>(float(lp * w * std::cos(ph)), float(lp * w * std::sin(ph)));
+    }
+}
+
+void IqFileSource::fill(std::complex<float>* out, std::size_t count)
+{
+    readLooping(out, count);
+
+    // Where the take is now (a retune event moves it) relative to the receiver.
+    const double offsetHz = m_centerHz - recordedCenterHz();
+    const double fs = m_reader.sampleRateHz();
+    if (offsetHz == 0.0) {
+        // On the take's own centre: the recording as it is. Keep the filter's
+        // history current so a later move starts without a click of stale data.
+        const std::size_t keep = std::min<std::size_t>(count, kTaps - 1);
+        std::rotate(m_history.begin(), m_history.begin() + keep, m_history.end());
+        std::copy(out + count - keep, out + count, m_history.end() - keep);
+        return;
+    }
+    if (std::abs(offsetHz) >= fs) {
+        std::fill(out, out + count, std::complex<float>{});
+        return;
+    }
+
+    // Mix every recorded signal to its own RF relative to the new centre.
+    const double step = -kTwoPi * offsetHz / fs;
+    for (std::size_t n = 0; n < count; ++n) {
+        out[n] *= std::complex<float>(float(std::cos(m_phase)), float(std::sin(m_phase)));
+        m_phase += step;
+    }
+    m_phase = std::fmod(m_phase, kTwoPi);
+
+    if (!m_filterValid || offsetHz != m_filterOffsetHz)
+        designFilter(offsetHz);
+
+    // Direct-form FIR over [history | block].
+    m_work.resize(m_history.size() + count);
+    std::copy(m_history.begin(), m_history.end(), m_work.begin());
+    std::copy(out, out + count, m_work.begin() + m_history.size());
+    for (std::size_t n = 0; n < count; ++n) {
+        std::complex<float> acc{};
+        const std::complex<float>* x = m_work.data() + n + kTaps - 1;
+        for (int k = 0; k < kTaps; ++k)
+            acc += m_taps[k] * *(x - k);
+        out[n] = acc;
+    }
+    std::copy(m_work.end() - (kTaps - 1), m_work.end(), m_history.begin());
 }
 
 }  // namespace AetherSDR

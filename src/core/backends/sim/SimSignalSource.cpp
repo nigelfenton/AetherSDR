@@ -403,10 +403,13 @@ void SimSignalSource::setPanCenterMhz(double mhz)
 void SimSignalSource::applyTuning()
 {
     m_band.setCenterHz(m_panCenterHz);
+    // A recorded take follows the pan too: it mixes each recorded signal to
+    // its true RF about the new centre, so pan, flag and audio agree.
+    if (m_source != &m_band)
+        m_source->setCenterHz(m_panCenterHz);
     if (!m_dsp->isConfigured())
         return;
-    // The shift is measured from where the antenna really is: a recorded take
-    // stays on the centre it was made on, whatever the pan says.
+    // The slice is a shift inside the pan: the antenna's 0 Hz is the pan centre.
     m_dsp->setShift(m_vfoHz - m_source->centerHz() + carrierOffsetHz(m_mode));
 }
 

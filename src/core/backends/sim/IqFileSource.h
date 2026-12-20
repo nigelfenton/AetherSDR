@@ -5,16 +5,24 @@
 
 #include <QString>
 
+#include <complex>
+#include <vector>
+
 namespace AetherSDR {
 
 // IqFileSource -- a recorded take as the demo radio's antenna.
 //
 // Plays an IqRecordingReader take (skerker's .cf32 layout, true spectrum
 // orientation, which is IqSource's ANALYTIC convention, so no flip) into the
-// demo's receive chain in place of IqBandScene. A recording was made at one
-// centre, so setCenterHz() does not move it: centerHz() reports the take's
-// centre at the current frame, and the receiver measures its shift from that.
-// At the end of the take it starts again from the first frame.
+// demo's receive chain in place of IqBandScene. At the end of the take it
+// starts again from the first frame.
+//
+// The take FOLLOWS the receiver: setCenterHz() moves the output's 0 Hz to any
+// RF, and every recorded signal is mixed to where it really was on the band.
+// So the pan, the flag and the audio agree wherever the operator tunes, as on
+// a real radio. The take only covers its own centre +/- rate/2: whatever a
+// move brings into view beyond that is empty, and a band-limiting filter
+// removes it, so nothing wraps in from the far edge.
 //
 // Prototype for RFC #7880: only takes at the demo's own rate play; anything
 // else is refused at open().
@@ -23,15 +31,33 @@ public:
     bool open(const QString& cf32Path, int requiredRateHz, QString* error);
 
     int sampleRateHz() const override { return int(m_reader.sampleRateHz()); }
-    void setCenterHz(double) override {}
-    double centerHz() const override { return m_reader.centreAt(m_reader.position()); }
+    void setCenterHz(double hz) override { m_centerHz = hz; }
+    double centerHz() const override { return m_centerHz; }
     void fill(std::complex<float>* out, std::size_t count) override;
 
+    // The RF the take was recorded on at the current frame.
+    double recordedCenterHz() const { return m_reader.centreAt(m_reader.position()); }
     int loops() const { return m_loops; }
 
+    // Taps in the band-limiting filter (odd, linear phase).
+    static constexpr int kTaps = 255;
+    // Kept clear of the take's band edge, where the radio's own filter rolls off.
+    static constexpr double kEdgeGuardHz = 1500.0;
+
 private:
+    void readLooping(std::complex<float>* out, std::size_t count);
+    void designFilter(double offsetHz);
+
     iqfile::IqRecordingReader m_reader;
+    double m_centerHz = 0.0;
     int m_loops = 0;
+
+    double m_phase = 0.0;             // mixer phase, radians, continuous across fills
+    double m_filterOffsetHz = 0.0;    // offset the taps were designed for
+    bool m_filterValid = false;
+    std::vector<std::complex<float>> m_taps;
+    std::vector<std::complex<float>> m_history;   // last kTaps-1 mixed samples
+    std::vector<std::complex<float>> m_work;
 };
 
 }  // namespace AetherSDR

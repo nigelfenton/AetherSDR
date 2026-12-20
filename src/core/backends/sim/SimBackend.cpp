@@ -10,6 +10,7 @@
 #include "core/backends/flex/RadioConnection.h"
 #include "core/backends/flex/PanadapterStream.h"
 #include "core/backends/sim/SimSignalSource.h"
+#include "core/backends/iqfile/IqRecordingReader.h"
 
 namespace AetherSDR {
 
@@ -25,6 +26,16 @@ SimBackend::SimBackend(QObject* parent) : IRadioBackend(parent)
     m_signalThread->setObjectName("SimSignalSource");
     m_signalSource = new SimSignalSource;   // no parent — moved to thread
     m_signalSource->moveToThread(m_signalThread);
+
+    // A recorded take as the antenna (AETHER_DEMO_IQ_FILE, RFC #7880): start
+    // the slice, and so the pan, on the take's centre, so the operator lands on
+    // the recorded band rather than on the demo's 20 m default.
+    {
+        const QString takePath = qEnvironmentVariable("AETHER_DEMO_IQ_FILE");
+        iqfile::IqRecordingReader take;
+        if (!takePath.isEmpty() && take.open(takePath, nullptr))
+            m_sliceFreqMhz = take.centreAt(0) / 1.0e6;
+    }
     AetherSDR::startStreamThread(m_signalThread);   // High QoS; see AppActivity.h
 
     // Gated on m_connected, not plain signal-to-signal: stop() reaches the
@@ -541,6 +552,10 @@ void SimBackend::emitInitialState()
     emit panCenterBandwidthChanged(QStringLiteral("0x40000000"),
                                    m_sliceFreqMhz, kDemoPanBandwidthMhz);
     pushPanCenterToSource(m_sliceFreqMhz);
+    QMetaObject::invokeMethod(m_signalSource,
+                              [src = m_signalSource, mhz = m_sliceFreqMhz] {
+        src->setVfoMhz(mhz);
+    }, Qt::QueuedConnection);
 
     emit panWaterfallLineDurationChanged(QStringLiteral("0x40000000"),
                                          kWaterfallRate);
