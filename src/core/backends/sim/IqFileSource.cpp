@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace AetherSDR {
 
@@ -29,6 +30,26 @@ bool IqFileSource::open(const QString& cf32Path, int requiredRateHz, QString* er
     }
     m_centerHz = m_reader.centreAt(0);
     m_history.assign(kTaps - 1, {});
+    m_noiseDelay.assign(kTaps / 2, {});
+
+    // The take's noise floor, for the part of the pan the take does not
+    // cover. Over a second of a band that is mostly noise, the median sample
+    // power of complex Gaussian noise is ln 2 times its mean, and the median
+    // shrugs off the few strong signals.
+    {
+        const std::size_t n = std::min<std::size_t>(std::size_t(m_reader.sampleRateHz()),
+                                                    std::size_t(m_reader.frameCount()));
+        std::vector<std::complex<float>> probe(n);
+        const std::size_t got = m_reader.read(probe.data(), n);
+        std::vector<float> power(got);
+        for (std::size_t i = 0; i < got; ++i)
+            power[i] = std::norm(probe[i]);
+        if (!power.empty()) {
+            std::nth_element(power.begin(), power.begin() + power.size() / 2, power.end());
+            m_noiseSigma = std::sqrt(power[power.size() / 2] / 0.6931472f / 2.0f);
+        }
+        m_reader.seek(0);
+    }
     return true;
 }
 
@@ -97,7 +118,9 @@ void IqFileSource::fill(std::complex<float>* out, std::size_t count)
         return;
     }
     if (std::abs(offsetHz) >= fs) {
-        std::fill(out, out + count, std::complex<float>{});
+        // Wholly off the take: a quiet band at the take's own floor.
+        for (std::size_t n = 0; n < count; ++n)
+            out[n] = noiseSample();
         return;
     }
 
@@ -112,16 +135,27 @@ void IqFileSource::fill(std::complex<float>* out, std::size_t count)
     if (!m_filterValid || offsetHz != m_filterOffsetHz)
         designFilter(offsetHz);
 
-    // Direct-form FIR over [history | block].
+    // The take where it covers the pan, noise at its floor where it does not:
+    //   out = h * (take - noise) + noise delayed by the filter's group delay,
+    // which is h * take plus noise through the COMPLEMENT of h. Without the
+    // noise the uncovered part is exact zero, -200 dBm, and drags the
+    // waterfall's automatic black level a hundred dB down.
     m_work.resize(m_history.size() + count);
     std::copy(m_history.begin(), m_history.end(), m_work.begin());
-    std::copy(out, out + count, m_work.begin() + m_history.size());
+    for (std::size_t n = 0; n < count; ++n) {
+        const std::complex<float> noise = noiseSample();
+        m_work[m_history.size() + n] = out[n] - noise;
+        // The same noise, kTaps/2 samples late: the filter's group delay.
+        out[n] = m_noiseDelay[m_noisePos];
+        m_noiseDelay[m_noisePos] = noise;
+        m_noisePos = (m_noisePos + 1) % m_noiseDelay.size();
+    }
     for (std::size_t n = 0; n < count; ++n) {
         std::complex<float> acc{};
         const std::complex<float>* x = m_work.data() + n + kTaps - 1;
         for (int k = 0; k < kTaps; ++k)
             acc += m_taps[k] * *(x - k);
-        out[n] = acc;
+        out[n] += acc;
     }
     std::copy(m_work.end() - (kTaps - 1), m_work.end(), m_history.begin());
 }

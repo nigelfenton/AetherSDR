@@ -6,6 +6,7 @@
 #include <QString>
 
 #include <complex>
+#include <random>
 #include <vector>
 
 namespace AetherSDR {
@@ -42,7 +43,7 @@ public:
     // Taps in the band-limiting filter (odd, linear phase).
     static constexpr int kTaps = 255;
     // Kept clear of the take's band edge, where the radio's own filter rolls off.
-    static constexpr double kEdgeGuardHz = 1500.0;
+    static constexpr double kEdgeGuardHz = 4500.0;   // a Flex DAX IQ stream rolls off over its last ~4 kHz
 
 private:
     void readLooping(std::complex<float>* out, std::size_t count);
@@ -58,6 +59,17 @@ private:
     std::vector<std::complex<float>> m_taps;
     std::vector<std::complex<float>> m_history;   // last kTaps-1 mixed samples
     std::vector<std::complex<float>> m_work;
+
+    // Noise at the take's own floor, for the part of the pan it does not cover.
+    std::complex<float> noiseSample()
+    {
+        return {m_noiseSigma * m_gauss(m_rng), m_noiseSigma * m_gauss(m_rng)};
+    }
+    float m_noiseSigma = 0.0f;   // per component, full scale = 1
+    std::mt19937 m_rng{7880u};
+    std::normal_distribution<float> m_gauss{0.0f, 1.0f};
+    std::vector<std::complex<float>> m_noiseDelay;   // kTaps/2 samples
+    std::size_t m_noisePos = 0;
 };
 
 }  // namespace AetherSDR
