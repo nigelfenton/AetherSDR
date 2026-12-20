@@ -21,6 +21,7 @@
 #include "core/backends/flex/CommandParser.h"
 #include "core/backends/flex/FlexBackend.h"   // aetherd RFC 2.2 radio-facing seam
 #include "core/backends/sim/SimBackend.h"     // RFC #4288 demo-mode backend (Route A)
+#include "core/backends/iqfile/IqPlaybackBackend.h"  // recorded-IQ playback (family "iqfile", #4600)
 #include "core/backends/hl2/Hl2Backend.h"      // aetherd Gap A — HL2 backend (family "hl2")
 #include "models/ConnectStatePolicy.h"
 #include "core/backends/anan/AnanBackend.h"    // aetherd ANAN P2 Phase 1b (family "anan")
@@ -785,6 +786,9 @@ std::unique_ptr<IRadioBackend> RadioModel::makeBackend(const QString& family,
     // same way it does for Flex (see the dynamic_cast below).
     if (family.compare(QLatin1String("sim"), Qt::CaseInsensitive) == 0)
         return std::make_unique<SimBackend>();
+    // A recorded IQ take played as a receive-only radio (#4600).
+    if (family.compare(iqfile::IqPlaybackBackend::familyName(), Qt::CaseInsensitive) == 0)
+        return std::make_unique<iqfile::IqPlaybackBackend>();
     // A remote aetherd (docs/aetherd-remote-backend.md): the "radio" is another
     // engine, reached over its WebSocket listener. Receive-only; it declares
     // no ClientSettingsDomains and never asks the engine to connect or release

@@ -1225,6 +1225,18 @@ target_include_directories(radio_discovery_source_test PRIVATE src)
 target_link_libraries(radio_discovery_source_test PRIVATE aethercore Qt6::Core)
 add_test(NAME radio_discovery_source_test COMMAND radio_discovery_source_test)
 
+# #4600: the recorded-IQ reader, on temporary files only (no socket, no device).
+add_executable(iq_recording_reader_test tests/iq_recording_reader_test.cpp)
+target_include_directories(iq_recording_reader_test PRIVATE src)
+target_link_libraries(iq_recording_reader_test PRIVATE aethercore Qt6::Core)
+add_test(NAME iq_recording_reader_test COMMAND iq_recording_reader_test)
+
+# #4600: the in-app recorder's writer, read back through the reader (temporary files only).
+add_executable(iq_recording_writer_test tests/iq_recording_writer_test.cpp)
+target_include_directories(iq_recording_writer_test PRIVATE src)
+target_link_libraries(iq_recording_writer_test PRIVATE aethercore Qt6::Core)
+add_test(NAME iq_recording_writer_test COMMAND iq_recording_writer_test)
+
 # Socket-free daemon startup policy: a fresh child process reads isolated saved
 # nicknames through native static helpers; no discovery source is started with
 # local=true and no socket, USB scan or synthetic firmware peer is used.

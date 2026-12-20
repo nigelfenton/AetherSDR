@@ -150,6 +150,7 @@ public slots:
     // it repeatedly is safe. removeDemoRadio() takes it back out (Help toggle).
     void addDemoRadio();
     void removeDemoRadio();
+    void addIqRecordingRadio();   // when $AETHER_IQ_FILE names a take (#4600)
 
     // SmartLink
     void setSmartLinkClient(SmartLinkClient* client);

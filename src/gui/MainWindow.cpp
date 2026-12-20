@@ -8618,6 +8618,10 @@ void MainWindow::applyCapabilitiesToUi(bool connected, const RadioCapabilities& 
         m_appletPanel->setDemoVisible(
             connected
             && caps.extensionNamespaces.contains(QStringLiteral("sim")));
+        m_appletPanel->setIqPlaybackVisible(
+            connected
+            && caps.extensionNamespaces.contains(QStringLiteral("iqfile")));
+        m_appletPanel->setIqRecorderVisible(connected && caps.hasDaxStreams);
     }
 
     // TX Band Settings and Inhibit-during-TUNE drive Flex interlock/band

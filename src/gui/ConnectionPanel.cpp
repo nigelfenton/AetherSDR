@@ -15,6 +15,7 @@
 #ifdef HAVE_WEBSOCKETS
 #include "core/backends/aetherd/RemoteEnginePairing.h"
 #endif
+#include <QFileInfo>
 #include <QInputDialog>
 #include <QSysInfo>
 #include <QUrl>
@@ -2584,6 +2585,28 @@ void ConnectionPanel::addDemoRadio()
     // Reuse the normal discovery ingest path (dedupes by serial), so the demo
     // entry behaves exactly like a discovered radio in the list.
     onRadioDiscovered(demo);
+}
+
+void ConnectionPanel::addIqRecordingRadio()
+{
+    // A recorded IQ take as a receive-only radio. Family and serial match
+    // IqPlaybackBackend, which RadioModel::makeBackend() selects by the family
+    // string; no address, so a failed connect never arms a reconnect.
+    const QString path = qEnvironmentVariable("AETHER_IQ_FILE");
+    if (path.isEmpty()) {
+        return;
+    }
+    RadioInfo take;
+    take.name = QStringLiteral("IQ recording");
+    take.model = QStringLiteral("IQ recording");
+    take.serial = QStringLiteral("IQFILE-0001");
+    take.family = QStringLiteral("iqfile");
+    take.version = QStringLiteral("0.0.0.0");
+    take.nickname = QStringLiteral("%1 (not on the air)").arg(QFileInfo(path).fileName());
+    take.status = QStringLiteral("Available");
+    take.isSystemModel = false;
+    take.multiFlexEnabled = false;
+    onRadioDiscovered(take);
 }
 
 void ConnectionPanel::removeDemoRadio()

@@ -12,6 +12,9 @@
 
 #include "AetherialAudioStrip.h"
 #include "AppletPanel.h"
+#include "IqPlaybackApplet.h"
+#include "IqRecorderApplet.h"
+#include "core/backends/iqfile/IqRecorder.h"
 #include "ConnectedStationsDialog.h"
 #include "ConnectionPanel.h"
 #include "ExperimentalRadioSupport.h"
@@ -787,6 +790,13 @@ void MainWindow::wireDiscovery()
             m_connPanel, &ConnectionPanel::onRadioLost);
     if (RtlSdrDiscovery::isAvailable()) {
         m_rtlDiscovery.start();
+    }
+    m_connPanel->addIqRecordingRadio();
+    if (m_appletPanel && m_appletPanel->iqPlaybackApplet()) {
+        m_appletPanel->iqPlaybackApplet()->setRadioModel(&m_radioModel);
+    }
+    if (m_appletPanel && m_appletPanel->iqRecorderApplet()) {
+        m_appletPanel->iqRecorderApplet()->setRadioModel(&m_radioModel);
     }
     connect(&m_discovery, &RadioDiscovery::radioUpdated,
             m_connPanel, &ConnectionPanel::onRadioUpdated);
@@ -3431,6 +3441,11 @@ void MainWindow::wirePanStreamDaxIqSink()
         return;
     connect(ps, &PanadapterStream::iqDataReady,
             &m_radioModel.daxIqModel(), &DaxIqModel::feedRawIqPacket);
+    // #4600: the IQ recorder taps the same raw packets (queued to its thread).
+    if (auto* rec = m_appletPanel->iqRecorderApplet(); rec && rec->recorder()) {
+        connect(ps, &PanadapterStream::iqDataReady,
+                rec->recorder(), &iqfile::IqRecorder::feed);
+    }
 }
 
 void MainWindow::rewirePanStreamAfterBackendSwap()

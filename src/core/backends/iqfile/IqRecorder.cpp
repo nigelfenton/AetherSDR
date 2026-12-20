@@ -1,0 +1,111 @@
+#include "core/backends/iqfile/IqRecorder.h"
+
+#include <QDateTime>
+#include <QFileInfo>
+#include <QStorageInfo>
+
+namespace AetherSDR::iqfile {
+
+namespace {
+// Stop before the disk is full: a full disk mid-take loses the end of the file.
+constexpr qint64 kStopBelowBytes = 512LL * 1024 * 1024;
+}
+
+void IqRecorder::start(const QString& cf32Path, int channel, double centreHz, const QString& source)
+{
+    if (m_armed) { return; }
+    m_path = cf32Path;
+    m_channel = channel;
+    m_centreHz = centreHz;
+    m_source = source;
+    m_error.clear();
+    m_rateHz = 0;
+    m_lastSeconds = 0.0;
+    m_lastBytes = 0;
+    m_armed = true;
+    emitStatus();
+}
+
+void IqRecorder::stop()
+{
+    const bool wasOpen = m_writer.isOpen();
+    m_armed = false;
+    if (wasOpen) {
+        m_lastSeconds = m_writer.seconds();
+        m_lastBytes = m_writer.frames() * IqRecordingWriter::kBytesPerFrame;
+        m_writer.close();
+    }
+    emitStatus();
+}
+
+void IqRecorder::stopWithError(const QString& error)
+{
+    m_error = error;
+    stop();
+}
+
+void IqRecorder::setCentre(double centreHz)
+{
+    m_centreHz = centreHz;
+    m_writer.centre(centreHz);
+}
+
+void IqRecorder::setTransmitting(bool keyed)
+{
+    m_keyed = keyed;
+    m_writer.tx(keyed);
+}
+
+void IqRecorder::feed(int channel, const QByteArray& payload, int sampleRate)
+{
+    if (!m_armed || channel != m_channel) { return; }
+    if (!m_writer.isOpen()) {
+        QString error;
+        if (!m_writer.open(m_path, sampleRate, m_centreHz, QDateTime::currentDateTimeUtc(), m_source, &error)) {
+            stopWithError(error);
+            return;
+        }
+        m_rateHz = sampleRate;
+        if (m_keyed) { m_writer.tx(true); }
+        m_statusClock.start();
+        m_diskClock.start();
+        emitStatus();
+    }
+    if (sampleRate != m_rateHz) {
+        stopWithError(QStringLiteral("the stream's rate changed (%1 → %2 Hz); take closed").arg(m_rateHz).arg(sampleRate));
+        return;
+    }
+    if (!m_writer.write(payload)) {
+        stopWithError(QStringLiteral("write failed: %1").arg(m_path));
+        return;
+    }
+    if (m_diskClock.elapsed() >= 10000) {
+        m_diskClock.restart();
+        const QStorageInfo disk(QFileInfo(m_path).absolutePath());
+        if (disk.isValid() && disk.bytesAvailable() < kStopBelowBytes) {
+            stopWithError(QStringLiteral("disk almost full; take closed"));
+            return;
+        }
+    }
+    if (m_statusClock.elapsed() >= 500) {
+        m_statusClock.restart();
+        emitStatus();
+    }
+}
+
+void IqRecorder::emitStatus()
+{
+    QVariantMap s;
+    const bool open = m_writer.isOpen();
+    s.insert(QStringLiteral("state"), open ? QStringLiteral("recording")
+                                           : (m_armed ? QStringLiteral("waiting") : QStringLiteral("idle")));
+    s.insert(QStringLiteral("file"), m_path);
+    s.insert(QStringLiteral("channel"), m_channel);
+    s.insert(QStringLiteral("rateHz"), m_rateHz);
+    s.insert(QStringLiteral("seconds"), open ? m_writer.seconds() : m_lastSeconds);
+    s.insert(QStringLiteral("bytes"), open ? m_writer.frames() * IqRecordingWriter::kBytesPerFrame : m_lastBytes);
+    s.insert(QStringLiteral("error"), m_error);
+    emit statusChanged(s);
+}
+
+}  // namespace AetherSDR::iqfile

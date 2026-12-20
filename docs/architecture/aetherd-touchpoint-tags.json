@@ -1,4 +1,9 @@
 {
+ "core/backends/iqfile/IqRecorder.h": {
+  "tag": "mixed(flex)",
+  "note": "IQ recorder (#4600): writing the take (.cf32/.meta/.events) is core; its source is a Flex DAX IQ channel (PanadapterStream::iqDataReady)",
+  "split": "Take writing, centre/TX events and disk checks = core-profile; the DAX IQ channel it records and the raw-packet feed = flex."
+ },
  "core/RemoteSession.h": {
   "tag": "universal",
   "note": "isRemoteRadioSession(): whether a session is remote (WAN, routed, or a radio at a tailnet address), shared by the connection panel and RadioModel for the Radio Setup IP gate, network-quality thresholds, NTP gate, discovery socket and low-bandwidth default. Reads only RadioInfo's core-profile address and isRouted; no protocol message, no vendor ties.",
