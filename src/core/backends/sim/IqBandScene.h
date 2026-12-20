@@ -43,7 +43,7 @@ namespace AetherSDR {
 // scaled so their level sets the noise power in a 2.7 kHz SSB bandwidth.
 class IqBandScene : public IqSource {
 public:
-    static constexpr int kSampleRateHz = 96000;
+    static constexpr int kSampleRateHz = 192000;
     static constexpr double kDbmAtFullScale = -33.0;
     static constexpr double kSsbBandwidthHz = 2700.0;
     // A level of 0 dB is this many dBm, so the channels' default levels

@@ -62,9 +62,9 @@ void testConnectEmitsInitialState()
            SimBackend::demoSerial() == QStringLiteral("DEMO-0001"));
     // The pan span is the I/Q rate: the row is the FFT of the band, so a
     // different width would draw every station at the wrong frequency.
-    report("Demo pan span is the 96 kHz I/Q rate, stated in MHz",
-           AetherSDR::DemoRadio::kPanBandwidthMhz == 0.096
-               && AetherSDR::DemoRadio::kIqSampleRateHz == 96000);
+    report("Demo pan span is the 192 kHz I/Q rate, stated in MHz",
+           AetherSDR::DemoRadio::kPanBandwidthMhz == 0.192
+               && AetherSDR::DemoRadio::kIqSampleRateHz == 192000);
 
     sim.connectRadio(RadioConnectRequest{});
 

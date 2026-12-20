@@ -592,7 +592,7 @@ void SimBackend::setSliceFrequency(int sliceId, double hz)
         return;
     }
     m_sliceFreqMhz = hz / 1.0e6;
-    // The receiver can only hear inside its 96 kHz pan (the pan centre is its
+    // The receiver can only hear inside its 192 kHz pan (the pan centre is its
     // NCO). A slice tuned off the pan takes the pan with it, as a real
     // radio's does; inside the pan the pan holds still.
     if (std::fabs(m_sliceFreqMhz - m_panCenterMhz) > 0.45 * kDemoPanBandwidthMhz) {

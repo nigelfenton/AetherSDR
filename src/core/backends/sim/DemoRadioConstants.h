@@ -16,9 +16,9 @@ inline QString serial()
 // Demo produces its own cadence; 100 leaves those rows ungated (#4606).
 inline constexpr int kWaterfallRate = 100;
 
-// The demo's I/Q rate. The demo receiver (SimSignalSource) runs a 96 kHz
+// The demo's I/Q rate. The demo receiver (SimSignalSource) runs a 192 kHz
 // slice of band through a real WDSP receive chain (I/Q band demo).
-inline constexpr int kIqSampleRateHz = 96000;
+inline constexpr int kIqSampleRateHz = 192000;
 
 // The demo pan span, and the ONE definition behind its publications: the
 // synthetic connect's "display pan ... bandwidth=" wire field and

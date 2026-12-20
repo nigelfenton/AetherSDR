@@ -51,7 +51,7 @@ public:
     static constexpr int kSpectrumRowEveryNFrames = 9;
     static constexpr int kIqPerFrame =
         NoiseMixer::kFrameLen * IqBandScene::kSampleRateHz / NoiseMixer::kSampleRate;
-    static constexpr int kFftSize = 2048;
+    static constexpr int kFftSize = 2048 * (IqBandScene::kSampleRateHz / 96000);   // ~47 Hz bins at any rate
     static constexpr int kSpectrumFps = 25;
     static constexpr int kCwPitchHz = 600;
     static constexpr double kRttyMarkHz = 2125.0;

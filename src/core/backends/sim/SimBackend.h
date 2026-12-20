@@ -213,7 +213,7 @@ public:
 
 private:
     static constexpr int kPanId = 0;
-    // Demo pan span (MHz) = the I/Q rate, 96 kHz. This and the wire "display
+    // Demo pan span (MHz) = the I/Q rate, 192 kHz. This and the wire "display
     // pan … bandwidth=" field (RadioConnection) are publications of ONE value
     // (DemoRadio::kPanBandwidthMhz): the spectrum row is the FFT of the I/Q.
     static constexpr double kDemoPanBandwidthMhz = DemoRadio::kPanBandwidthMhz;
