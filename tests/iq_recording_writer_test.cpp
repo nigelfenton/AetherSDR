@@ -4,6 +4,7 @@
 // the layout and arithmetic only, except the packet stamps marked MEASURED.
 
 #include "core/backends/iqfile/IqGapTracker.h"
+#include "core/backends/iqfile/IqRecorder.h"
 #include "core/backends/iqfile/IqRecordingReader.h"
 #include "core/backends/iqfile/IqRecordingWriter.h"
 
@@ -131,6 +132,36 @@ void checkGapsInTake(const QString& path, const QDateTime& start)
           "frameAtTimeline: inside a gap -> the first frame after it; past the end -> the end");
 }
 
+// The recorder around the writer: the first packet opens the take, a hole becomes a gap
+// line, and a stopped stream closes the take so a restarted one cannot run on in it.
+void checkRecorder(const QString& path)
+{
+    IqRecorder recorder;
+    QVariantMap status;
+    QObject::connect(&recorder, &IqRecorder::statusChanged, &recorder, [&](const QVariantMap& s) { status = s; });
+    const auto feed = [&](int n) {
+        recorder.feed(1, packet(176, 0.0f), 48000, (n + 1) & 15, kMeasured48k[0].ns + int64_t(n) * 11'000'000 / 3);
+    };
+    recorder.start(path, 1, 7095000.0, QStringLiteral("test"));
+    recorder.streamStopped();
+    check(status.value("state").toString() == QLatin1String("waiting"),
+          "recorder: a stream that has not started yet leaves it waiting");
+    feed(0);
+    feed(4);
+    feed(2);                                       // late: its place is marked, so it is not written
+    feed(5);
+    recorder.streamStopped();
+    check(status.value("state").toString() == QLatin1String("idle") && !status.value("error").toString().isEmpty()
+              && status.value("gaps").toInt() == 1 && status.value("gapsMeasured").toBool()
+              && std::abs(status.value("gapSeconds").toDouble() - 3 * 176 / 48000.0) < 1e-12,
+          "recorder: a stopped stream closes the take with a reason and its gaps");
+    feed(6);
+    IqRecordingReader r;
+    QString error;
+    check(r.open(path, &error) && r.frameCount() == 3 * 176 && r.gapFrames() == 3 * 176 && r.timelineOf(176) == 4 * 176,
+          "recorder: three packets written, the hole marked where it was, nothing after the stop");
+}
+
 }  // namespace
 
 int main()
@@ -220,6 +251,7 @@ int main()
         check(u.open(other, &error) && u.gapFrames() == 10 && u.gapLengths() == IqRecordingReader::GapLengths::Minimum,
               "one gap of unsure length makes the take's total a minimum");
     }
+    checkRecorder(dir.filePath(QStringLiteral("recorder.cf32")));
     checkGapTracker();
     checkGapsInTake(dir.filePath(QStringLiteral("gaps.cf32")), start);
 

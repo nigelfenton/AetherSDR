@@ -25,6 +25,9 @@ public:
 public slots:
     void start(const QString& cf32Path, int channel, double centreHz, const QString& source);
     void stop();
+    // The channel's stream ended or left its pan. Closes an open take: a restarted
+    // stream's counts run on, so the pause could not be measured.
+    void streamStopped();
     void setCentre(double centreHz);
     void setTransmitting(bool keyed);
     void feed(int channel, const QByteArray& payload, int sampleRate, int packetCount, qint64 radioNs);

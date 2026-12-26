@@ -38,6 +38,11 @@ void IqRecorder::stop()
     emitStatus();
 }
 
+void IqRecorder::streamStopped()
+{
+    if (m_writer.isOpen()) { stopWithError(QStringLiteral("the IQ stream stopped; take closed")); }
+}
+
 void IqRecorder::stopWithError(const QString& error)
 {
     m_error = error;
