@@ -1,4 +1,5 @@
 #include "IqRecorderApplet.h"
+#include "IqGapSummary.h"
 
 #include "core/backends/iqfile/IqRecorder.h"
 #include "models/PanadapterModel.h"
@@ -164,6 +165,10 @@ void IqRecorderApplet::acceptStatus(const QVariantMap& status)
     const int rate = status.value(QStringLiteral("rateHz")).toInt();
     const int channel = status.value(QStringLiteral("channel")).toInt();
     const QString error = status.value(QStringLiteral("error")).toString();
+    const QString gaps = iqGapSummary(status.value(QStringLiteral("gapsMeasured")).toBool(),
+                                      status.value(QStringLiteral("gapsExact")).toBool(),
+                                      status.value(QStringLiteral("gaps")).toInt(),
+                                      status.value(QStringLiteral("gapSeconds")).toDouble());
 
     m_record->setText(m_state == QLatin1String("idle") ? tr("Record") : tr("Stop"));
     if (!file.isEmpty()) { m_file->setText(file); }
@@ -171,11 +176,11 @@ void IqRecorderApplet::acceptStatus(const QVariantMap& status)
     if (m_state == QLatin1String("waiting")) {
         m_info->setText(tr("Waiting for DAX IQ on channel %1…").arg(channel));
     } else if (m_state == QLatin1String("recording")) {
-        m_info->setText(tr("Recording DAX IQ channel %1 at %2 kHz").arg(channel).arg(rate / 1000.0, 0, 'f', 0));
+        m_info->setText(tr("Recording DAX IQ channel %1 at %2 kHz. %3").arg(channel).arg(rate / 1000.0, 0, 'f', 0).arg(gaps));
     } else if (!error.isEmpty()) {
         m_info->setText(tr("Stopped: %1").arg(error));
     } else if (!file.isEmpty()) {
-        m_info->setText(tr("Saved in %1").arg(recordFolder()));
+        m_info->setText(mb > 0.0 ? tr("Saved in %1. %2").arg(recordFolder(), gaps) : tr("Nothing recorded"));
     }
 }
 

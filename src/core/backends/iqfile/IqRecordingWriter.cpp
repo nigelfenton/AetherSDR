@@ -40,6 +40,10 @@ bool IqRecordingWriter::open(const QString& cf32Path, double rateHz, double cent
     m_startCentreHz = centreHz;
     m_frames = 0;
     m_txEdges = 0;
+    m_gaps = 0;
+    m_gapFrames = 0;
+    m_gapsExact = true;
+    m_gapsMeasured = false;
     m_keyed = false;
     writeEvent(QByteArray("0 centre ") + QByteArray::number(std::llround(centreHz)));
     writeMeta(false);
@@ -73,6 +77,15 @@ void IqRecordingWriter::tx(bool keyed)
     writeEvent(QByteArray::number(qlonglong(m_frames)) + (keyed ? " tx 1" : " tx 0"));
 }
 
+void IqRecordingWriter::gap(int64_t frames, bool exact)
+{
+    if (!isOpen() || frames <= 0) { return; }
+    ++m_gaps;
+    m_gapFrames += frames;
+    m_gapsExact = m_gapsExact && exact;
+    writeEvent(QByteArray::number(qlonglong(m_frames)) + " gap " + QByteArray::number(qlonglong(frames)));
+}
+
 void IqRecordingWriter::close()
 {
     if (!isOpen()) { return; }
@@ -103,7 +116,12 @@ void IqRecordingWriter::writeMeta(bool complete)
     t += QByteArray("events: ") + (complete ? "complete" : "recording") + '\n';
     t += "frames: " + QByteArray::number(qlonglong(m_frames)) + '\n';
     t += "duration_s: " + QByteArray::number(seconds(), 'f', 1) + '\n';
-    t += "gaps: not measured (the in-app recorder has no packet counter)\n";
+    if (m_gapsMeasured) {
+        t += "gaps: " + QByteArray::number(m_gaps) + " (" + QByteArray::number(qlonglong(m_gapFrames)) + " frames)\n";
+        t += QByteArray("gap_lengths: ") + (m_gapsExact ? "exact" : "minimum") + '\n';
+    } else {
+        t += "gaps: not measured\n";
+    }
     t += "tx_edges: " + QByteArray::number(m_txEdges) + '\n';
     meta.write(t);
 }

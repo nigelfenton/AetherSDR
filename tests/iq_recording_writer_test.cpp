@@ -1,8 +1,9 @@
 // IqRecordingWriter (#4600): a take written by the in-app recorder reads back through
-// IqRecordingReader unchanged. Socket-free; files go to a temporary folder. Every input is
-// CONSTRUCTED (sample values, centres, times): it exercises the layout and arithmetic only
-// and claims nothing about a real stream.
+// IqRecordingReader unchanged, gaps included. Socket-free; files go to a temporary folder.
+// Inputs are CONSTRUCTED (sample values, centres, times, which packets are lost) and exercise
+// the layout and arithmetic only, except the packet stamps marked MEASURED.
 
+#include "core/backends/iqfile/IqGapTracker.h"
 #include "core/backends/iqfile/IqRecordingReader.h"
 #include "core/backends/iqfile/IqRecordingWriter.h"
 
@@ -38,6 +39,96 @@ QByteArray packet(int n, float base)
         qToLittleEndian<float>(-(base + float(k)), b.data() + k * 8 + 4);
     }
     return b;
+}
+
+// MEASURED: the count and radio time (ns) of DAX IQ packets from a FLEX-8400, captured with
+// tcpdump on the Linux box, 2026-12-26 20:48:56Z (48 kHz) and 20:58:59Z (just after a change
+// from 48 to 96 kHz: still 3.667 ms apart, counts running on). 176 frames each.
+struct Stamp { int count; int64_t ns; };
+const Stamp kMeasured48k[] = {{1, 1798318136516202616}, {2, 1798318136519869282},
+                              {3, 1798318136523535949}, {4, 1798318136527202616}};
+const Stamp kMeasuredRateChange[] = {{7, 1798318739220869274}, {8, 1798318739224535941},
+                                     {9, 1798318739228202608}, {10, 1798318739231869274}};
+
+void checkGapTracker()
+{
+    constexpr int64_t kFrames = 176;
+    IqGapTracker t;
+    int64_t missing = 0;
+    for (const Stamp& s : kMeasured48k) { missing += t.next(s.count, s.ns, kFrames, 48000).missingFrames; }
+    check(missing == 0, "gap tracker: real packets in a row -> no gap");
+
+    t.reset();
+    missing = 0;
+    for (const Stamp& s : kMeasuredRateChange) { missing += t.next(s.count, s.ns, kFrames, 96000).missingFrames; }
+    check(missing == 0, "gap tracker: real packets after a rate change, spaced wide but counted in a row -> no gap");
+
+    // CONSTRUCTED holes from here: packet n carries count n & 15 and time base + n packets.
+    const auto at = [](int n) { return Stamp{(n + 1) & 15, kMeasured48k[0].ns + int64_t(n) * 11'000'000 / 3}; };
+    const auto feed = [&](int n) { const Stamp s = at(n); return t.next(s.count, s.ns, kFrames, 48000); };
+    for (const int lost : {1, 13, 16, 93}) {
+        t.reset();
+        feed(0);
+        const auto step = feed(1 + lost);
+        check(step.missingFrames == lost * kFrames && step.exact && feed(2 + lost).missingFrames == 0,
+              "gap tracker: 1, 13, 16 and 93 lost packets -> the exact length, counted once");
+    }
+    t.reset();
+    feed(0);
+    feed(2);
+    const auto late = feed(1);
+    check(late.late && late.missingFrames == 0 && feed(3).missingFrames == 0 && feed(3).late,
+          "gap tracker: a late or repeated packet is refused and opens no second gap");
+
+    t.reset();
+    t.next(3, -1, kFrames, 48000);
+    const auto untimed = t.next(9, -1, kFrames, 48000);
+    check(untimed.missingFrames == 5 * kFrames && !untimed.exact,
+          "gap tracker: no radio time -> the count's minimum, marked as not exact");
+
+    // The radio's clock is set back 3520 s and then forward: counts run on, so nothing is lost.
+    // 3520 s = 960000 packets, a multiple of 16, so the count alone cannot refuse it.
+    t.reset();
+    t.next(3, at(2).ns, kFrames, 48000);
+    const auto back = t.next(4, at(2).ns - 3'520'000'000'000, kFrames, 48000);
+    const auto forward = t.next(5, at(3).ns, kFrames, 48000);   // 960000 packets "missing"
+    check(!back.late && back.missingFrames == 0 && !forward.late && forward.missingFrames == 0,
+          "gap tracker: a clock set back or forward is not a gap");
+}
+
+// A take with two gaps reads back with its timeline: 100 frames, 30 lost, 50 frames, 20 lost, 10 frames.
+void checkGapsInTake(const QString& path, const QDateTime& start)
+{
+    QString error;
+    {
+        IqRecordingWriter w;
+        check(w.open(path, 48000.0, 7095000.0, start, QStringLiteral("test"), &error), "gap take created");
+        w.setGapsMeasured(true);
+        w.write(packet(100, 0.0f));
+        w.gap(0, true);                            // nothing missing: no line
+        w.gap(30, true);
+        w.write(packet(50, 0.0f));
+        w.gap(20, true);
+        w.write(packet(10, 0.0f));
+        w.close();
+        check(w.gaps() == 2 && w.gapFrames() == 50, "the writer keeps its gap counts after the close");
+    }
+    QFile meta(path + QStringLiteral(".meta"));
+    const QByteArray m = meta.open(QIODevice::ReadOnly | QIODevice::Text) ? meta.readAll() : QByteArray();
+    check(m.contains("gaps: 2 (50 frames)\n") && m.contains("gap_lengths: exact\n"), "meta: gap total and exact lengths");
+
+    IqRecordingReader r;
+    check(r.open(path, &error) && r.gapCount() == 2 && r.gapFrames() == 50
+              && r.gapLengths() == IqRecordingReader::GapLengths::Exact,
+          "the reader reports the gaps");
+    check(r.frameCount() == 160 && r.timelineFrames() == 210 && std::abs(r.durationSeconds() - 210.0 / 48000.0) < 1e-12,
+          "file frames unchanged; the duration includes the gaps");
+    check(r.timelineOf(99) == 99 && r.timelineOf(100) == 130 && r.timelineOf(149) == 179 && r.timelineOf(150) == 200,
+          "timelineOf: frames after a gap move back by its length");
+    check(r.frameAtTimeline(99) == 99 && r.frameAtTimeline(100) == 100 && r.frameAtTimeline(129) == 100
+              && r.frameAtTimeline(130) == 100 && r.frameAtTimeline(131) == 101 && r.frameAtTimeline(200) == 150
+              && r.frameAtTimeline(9999) == 160,
+          "frameAtTimeline: inside a gap -> the first frame after it; past the end -> the end");
 }
 
 }  // namespace
@@ -102,6 +193,35 @@ int main()
         check(!again.open(path, 48000.0, 7095000.0, start, QStringLiteral("test"), &why), "an existing take is never overwritten");
         check(QFile(path).size() == 150 * 8, "the existing take is untouched");
     }
+
+    {
+        IqRecordingWriter unmeasured;
+        const QString other = dir.filePath(QStringLiteral("unmeasured.cf32"));
+        unmeasured.open(other, 48000.0, 7095000.0, start, QStringLiteral("test"), &error);
+        unmeasured.write(packet(4, 0.0f));
+        unmeasured.close();
+        IqRecordingReader u;
+        check(u.open(other, &error) && u.gapCount() == 0
+                  && u.gapLengths() == IqRecordingReader::GapLengths::NotMeasured,
+              "a take whose gaps were not measured does not read as whole");
+    }
+    {
+        IqRecordingWriter atLeast;
+        const QString other = dir.filePath(QStringLiteral("minimum.cf32"));
+        atLeast.open(other, 48000.0, 7095000.0, start, QStringLiteral("test"), &error);
+        atLeast.setGapsMeasured(true);
+        atLeast.write(packet(4, 0.0f));
+        atLeast.gap(5, false);
+        atLeast.write(packet(4, 0.0f));
+        atLeast.gap(5, true);
+        atLeast.write(packet(4, 0.0f));
+        atLeast.close();
+        IqRecordingReader u;
+        check(u.open(other, &error) && u.gapFrames() == 10 && u.gapLengths() == IqRecordingReader::GapLengths::Minimum,
+              "one gap of unsure length makes the take's total a minimum");
+    }
+    checkGapTracker();
+    checkGapsInTake(dir.filePath(QStringLiteral("gaps.cf32")), start);
 
     std::printf("%s (%d failures)\n", failures ? "FAILED" : "PASSED", failures);
     return failures ? 1 : 0;

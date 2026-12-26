@@ -69,7 +69,11 @@ private:
     IqPlaybackPump* m_pump{nullptr};
     QTimer* m_statusTimer{nullptr};
     QString m_file;
-    double m_durationS{0.0};
+    double m_durationS{0.0};      // gaps included
+    double m_gapSeconds{0.0};
+    int m_gaps{0};
+    bool m_gapsMeasured{false};
+    bool m_gapsExact{true};
     bool m_playing{false};
 
     double m_rateHz{0.0};

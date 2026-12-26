@@ -67,7 +67,8 @@ QByteArray floatBytes(const std::vector<float>& v)
 // Lives on the playback thread: reads the take at the real-time rate and feeds the
 // receiver, looping at the end. The take is in true orientation and Hl2RxDsp takes
 // the HPSDR wire's mirror image, so each sample is conjugated on the way in. Reads
-// stop at each recorded retune so the new centre applies from its own frame.
+// stop at each recorded retune so the new centre applies from its own frame, and at
+// each gap, which plays as silence of its length. Positions are timeline frames.
 class IqPlaybackPump : public QObject {
 public:
     IqPlaybackPump(QString path, int64_t startFrame, std::function<void(double)> onCentre)
@@ -86,11 +87,10 @@ public:
         m_sent = 0;
         m_timer->start();
     }
-    void seek(int64_t frame)
+    void seek(int64_t timelineFrame)
     {
-        if (!m_reader.seek(std::clamp<int64_t>(frame, 0, m_reader.frameCount()))) { return; }
-        m_position.store(m_reader.position(), std::memory_order_relaxed);
-        m_nextCentre = nextCentreAfter(m_reader.position());
+        if (!m_reader.seek(m_reader.frameAtTimeline(timelineFrame))) { return; }
+        restartEvents();
         m_onCentre(m_reader.centreAt(m_reader.position()));
         m_clock.restart();
         m_sent = 0;
@@ -102,8 +102,7 @@ public:
             if (error && error->isEmpty()) { *error = QStringLiteral("start beyond the end of the take"); }
             return false;
         }
-        m_nextCentre = nextCentreAfter(m_startFrame);
-        m_position.store(m_startFrame, std::memory_order_relaxed);
+        restartEvents();
         std::string why;
         if (!m_dsp->configure(config, &why)) {
             *error = QStringLiteral("receiver: %1").arg(QString::fromStdString(why));
@@ -120,14 +119,37 @@ public:
     }
 
 private:
-    // Index of the first Centre event after `frame`, or events().size().
-    size_t nextCentreAfter(int64_t frame) const
+    using Kind = IqRecordingReader::Event::Kind;
+
+    // Index of the first Centre or Gap event at or after index i, or events().size().
+    size_t playedEventFrom(size_t i) const
     {
         const auto& ev = m_reader.events();
-        for (size_t i = 0; i < ev.size(); ++i) {
-            if (ev[i].frame > frame && ev[i].kind == IqRecordingReader::Event::Kind::Centre) { return i; }
-        }
-        return ev.size();
+        while (i < ev.size() && ev[i].kind != Kind::Centre && ev[i].kind != Kind::Gap) { ++i; }
+        return i;
+    }
+
+    // After any jump of the reader: events at the new position are already behind it.
+    void restartEvents()
+    {
+        const auto& ev = m_reader.events();
+        size_t i = 0;
+        while (i < ev.size() && ev[i].frame <= m_reader.position()) { ++i; }
+        m_nextEvent = playedEventFrom(i);
+        m_silence = 0;
+        storePosition();
+    }
+
+    void storePosition()
+    {
+        m_position.store(m_reader.timelineOf(m_reader.position()) - m_silence, std::memory_order_relaxed);
+    }
+
+    void feedBlock(int64_t frames)
+    {
+        m_dsp->processIqBlock(m_block);
+        m_sent += frames;
+        storePosition();
     }
 
     void tick()
@@ -137,27 +159,38 @@ private:
         int64_t want = std::min<int64_t>(due - m_sent, static_cast<int64_t>(rate / 10.0));
         const auto& ev = m_reader.events();
         while (want > 0) {
+            if (m_silence > 0) {
+                const int64_t n = std::min(want, m_silence);
+                m_block.assign(static_cast<size_t>(n), std::complex<float>{});
+                m_silence -= n;
+                want -= n;
+                feedBlock(n);
+                continue;
+            }
             int64_t chunk = want;
-            if (m_nextCentre < ev.size()) { chunk = std::min(chunk, ev[m_nextCentre].frame - m_reader.position()); }
+            if (m_nextEvent < ev.size()) { chunk = std::min(chunk, ev[m_nextEvent].frame - m_reader.position()); }
             m_block.resize(static_cast<size_t>(std::max<int64_t>(chunk, 1)));
             const size_t got = chunk > 0 ? m_reader.read(m_block.data(), m_block.size()) : 0;
             if (chunk > 0 && got == 0) {          // end of the take: loop
                 m_reader.seek(0);
-                m_nextCentre = nextCentreAfter(0);
+                restartEvents();
                 m_onCentre(m_reader.centreAt(0));
                 continue;
             }
             if (got > 0) {
                 m_block.resize(got);
                 for (auto& s : m_block) { s = std::conj(s); }
-                m_dsp->processIqBlock(m_block);
-                m_sent += static_cast<int64_t>(got);
                 want -= static_cast<int64_t>(got);
-                m_position.store(m_reader.position(), std::memory_order_relaxed);
+                feedBlock(static_cast<int64_t>(got));
             }
-            if (m_nextCentre < ev.size() && m_reader.position() >= ev[m_nextCentre].frame) {
-                m_onCentre(ev[m_nextCentre].value);
-                m_nextCentre = nextCentreAfter(ev[m_nextCentre].frame);
+            while (m_nextEvent < ev.size() && m_reader.position() >= ev[m_nextEvent].frame) {
+                if (ev[m_nextEvent].kind == Kind::Centre) {
+                    m_onCentre(ev[m_nextEvent].value);
+                } else {
+                    m_silence += static_cast<int64_t>(ev[m_nextEvent].value);
+                    storePosition();
+                }
+                m_nextEvent = playedEventFrom(m_nextEvent + 1);
             }
         }
     }
@@ -165,7 +198,8 @@ private:
     QString m_path;
     int64_t m_startFrame{0};
     std::function<void(double)> m_onCentre;
-    size_t m_nextCentre{0};
+    size_t m_nextEvent{0};
+    int64_t m_silence{0};   // gap frames still to play before the next read
     std::atomic<int64_t> m_position{0};
     IqRecordingReader m_reader;
     hl2::Hl2RxDsp* m_dsp{nullptr};
@@ -269,7 +303,12 @@ void IqPlaybackBackend::connectRadio(const RadioConnectRequest& request)
     m_rateHz = probe.sampleRateHz();
     m_durationS = probe.durationSeconds();
     m_file = QFileInfo(path).fileName();
-    const int64_t startFrame = std::min<int64_t>(std::llround(startSeconds() * m_rateHz), probe.frameCount());
+    const int64_t startFrame = probe.frameAtTimeline(
+        std::min<int64_t>(std::llround(startSeconds() * m_rateHz), probe.timelineFrames()));
+    m_gaps = probe.gapCount();
+    m_gapSeconds = double(probe.gapFrames()) / m_rateHz;
+    m_gapsMeasured = probe.gapLengths() != IqRecordingReader::GapLengths::NotMeasured;
+    m_gapsExact = probe.gapLengths() != IqRecordingReader::GapLengths::Minimum;
     m_centreHz = probe.centreAt(startFrame);
     probe.close();
     m_sliceHz = m_centreHz;
@@ -532,6 +571,10 @@ void IqPlaybackBackend::emitTransportStatus()
                          QVariantMap{{QStringLiteral("file"), m_file},
                                      {QStringLiteral("positionS"), position},
                                      {QStringLiteral("durationS"), m_durationS},
+                                     {QStringLiteral("gapsMeasured"), m_gapsMeasured},
+                                     {QStringLiteral("gapsExact"), m_gapsExact},
+                                     {QStringLiteral("gaps"), m_gaps},
+                                     {QStringLiteral("gapSeconds"), m_gapSeconds},
                                      {QStringLiteral("playing"), m_playing}});
 }
 

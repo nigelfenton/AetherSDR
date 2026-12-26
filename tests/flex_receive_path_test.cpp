@@ -13,6 +13,7 @@
 #include <QtEndian>
 #include <cmath>
 #include <iostream>
+#include <vector>
 
 using namespace AetherSDR;
 namespace AetherSDR {
@@ -88,6 +89,18 @@ public:
         qToBigEndian<quint32>(0x04000008, raw + 4);
         qToBigEndian<quint32>(0x0123, raw + 12);
         stream.m_rxReorderNowForTest = nowMs;
+        stream.processDatagram(packet);
+    }
+    // One DAX IQ packet: 176 frames and a trailer. word0, seconds and picoseconds as sent by the radio.
+    static void ingestIq(PanadapterStream& stream, quint32 word0, quint32 seconds, quint64 picoseconds)
+    {
+        QByteArray packet(28 + 176 * 8 + 4, '\0');
+        auto* raw = reinterpret_cast<uchar*>(packet.data());
+        qToBigEndian<quint32>(word0, raw);
+        qToBigEndian<quint32>(0x20000000, raw + 4);
+        qToBigEndian<quint32>(0x02E4, raw + 12);
+        qToBigEndian<quint32>(seconds, raw + 16);
+        qToBigEndian<quint64>(picoseconds, raw + 20);
         stream.processDatagram(packet);
     }
     static void expire(PanadapterStream& stream, qint64 nowMs)
@@ -214,6 +227,33 @@ void latePacketTelemetry()
           && radio.categoryStats(ReceiveStreamStats::Waterfall).late == 2,
           "retirement preserves cumulative late-packet counts");
 }
+void iqPacketStamp()
+{
+    RadioModel radio;
+    auto* backend = dynamic_cast<FlexBackend*>(radio.backend());
+    check(backend != nullptr, "Flex backend available for the DAX IQ stamp");
+    if (!backend) { return; }
+    PanadapterStream* stream = backend->panStream();
+    FlexReceiveDataTestAccess::begin(*backend);
+    stream->registerIqStream(0x20000000, 1);
+    struct Seen { int channel, bytes, rate, count; qint64 ns; };
+    std::vector<Seen> seen;
+    const auto link = QObject::connect(stream, &PanadapterStream::iqDataReady, stream,
+        [&](int channel, const QByteArray& payload, int rate, int count, qint64 ns) {
+            seen.push_back({channel, int(payload.size()), rate, count, ns});
+        }, Qt::DirectConnection);
+    QMetaObject::invokeMethod(stream, [&] {
+        // MEASURED: word 0 and time of a FLEX-8400 48 kHz DAX IQ packet, tcpdump, 2026-12-26 20:48:56Z.
+        FlexReceiveDataTestAccess::ingestIq(*stream, 0x1c610168, 1798318136, 516202616293ULL);
+        // CONSTRUCTED: the next count with the timestamp type bits cleared.
+        FlexReceiveDataTestAccess::ingestIq(*stream, 0x1c020168, 1798318136, 519869282959ULL);
+    }, Qt::BlockingQueuedConnection);
+    QObject::disconnect(link);
+    check(seen.size() == 2 && seen[0].channel == 1 && seen[0].bytes == 176 * 8 && seen[0].rate == 48000
+              && seen[0].count == 1 && seen[0].ns == 1798318136516202616LL,
+          "a DAX IQ packet hands on its count and the radio's time in nanoseconds");
+    check(seen.size() == 2 && seen[1].count == 2 && seen[1].ns == -1, "a packet without a radio time says so");
+}
 void reorderTelemetry()
 {
     RadioModel radio;
@@ -274,6 +314,7 @@ int main(int argc, char** argv)
     meterClock();
     latePacketTelemetry();
     reorderTelemetry();
+    iqPacketStamp();
     RadioModel radio;
     auto* backend = dynamic_cast<FlexBackend*>(radio.backend());
     check(backend != nullptr, "production Flex backend available");

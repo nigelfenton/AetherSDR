@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/backends/iqfile/IqGapTracker.h"
 #include "core/backends/iqfile/IqRecordingWriter.h"
 
 #include <QByteArray>
@@ -26,11 +27,12 @@ public slots:
     void stop();
     void setCentre(double centreHz);
     void setTransmitting(bool keyed);
-    void feed(int channel, const QByteArray& payload, int sampleRate);
+    void feed(int channel, const QByteArray& payload, int sampleRate, int packetCount, qint64 radioNs);
 
 signals:
     // keys: state ("idle" | "waiting" | "recording"), file, channel, rateHz,
-    // seconds, bytes, error (empty unless the last take stopped on a fault)
+    // seconds, bytes, gapsMeasured, gapsExact, gaps, gapSeconds (of the running or last
+    // take), error (empty unless the last take stopped on a fault)
     void statusChanged(const QVariantMap& status);
 
 private:
@@ -38,6 +40,7 @@ private:
     void stopWithError(const QString& error);
 
     IqRecordingWriter m_writer;
+    IqGapTracker m_gapTracker;
     QString m_path;
     QString m_source;
     QString m_error;

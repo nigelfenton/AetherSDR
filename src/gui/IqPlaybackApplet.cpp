@@ -1,4 +1,5 @@
 #include "IqPlaybackApplet.h"
+#include "IqGapSummary.h"
 
 #include "core/backends/IRadioBackend.h"
 #include "models/RadioModel.h"
@@ -43,6 +44,12 @@ IqPlaybackApplet::IqPlaybackApplet(QWidget* parent) : QWidget(parent)
     m_position->setAccessibleName(tr("IQ playback position"));
     m_position->setToolTip(tr("Position in the recording, in seconds"));
     root->addWidget(m_position);
+
+    m_gaps = new QLabel(this);
+    m_gaps->setAccessibleName(tr("IQ recording gaps"));
+    m_gaps->setToolTip(tr("Parts of the stream that never reached the recorder; they play as silence"));
+    m_gaps->setWordWrap(true);
+    root->addWidget(m_gaps);
 
     connect(m_play, &QPushButton::clicked, this, [this] {
         if (m_model) {
@@ -98,6 +105,10 @@ void IqPlaybackApplet::acceptStatus(const QVariantMap& status)
     const double position = status.value(QStringLiteral("positionS")).toDouble();
     m_file->setText(status.value(QStringLiteral("file")).toString());
     m_play->setText(m_playing ? tr("Pause") : tr("Play"));
+    m_gaps->setText(iqGapSummary(status.value(QStringLiteral("gapsMeasured")).toBool(),
+                                 status.value(QStringLiteral("gapsExact")).toBool(),
+                                 status.value(QStringLiteral("gaps")).toInt(),
+                                 status.value(QStringLiteral("gapSeconds")).toDouble()));
     m_play->setEnabled(true);
     m_time->setText(QStringLiteral("%1 / %2").arg(clock(position), clock(duration)));
     m_position->setEnabled(true);
@@ -115,6 +126,7 @@ void IqPlaybackApplet::showIdle()
     m_play->setText(tr("Play"));
     m_play->setEnabled(false);
     m_time->setText(QStringLiteral("--:-- / --:--"));
+    m_gaps->clear();
     m_applying = true;
     m_position->setRange(0, 0);
     m_applying = false;
