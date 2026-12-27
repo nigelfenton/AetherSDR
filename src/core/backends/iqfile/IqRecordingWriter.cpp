@@ -46,6 +46,10 @@ bool IqRecordingWriter::open(const QString& cf32Path, double rateHz, double cent
     m_gapsMeasured = false;
     m_keyed = false;
     writeEvent(QByteArray("0 centre ") + QByteArray::number(std::llround(centreHz)));
+    m_levelSumMw = 0.0;
+    m_levelCount = 0;
+    m_levelLoHz = m_levelHiHz = 0.0;
+    m_levelMoved = false;
     writeMeta(false);
     return true;
 }
@@ -86,6 +90,20 @@ void IqRecordingWriter::gap(int64_t frames, bool exact)
     writeEvent(QByteArray::number(qlonglong(m_frames)) + " gap " + QByteArray::number(qlonglong(frames)));
 }
 
+void IqRecordingWriter::level(double dbm, double loHz, double hiHz)
+{
+    if (!isOpen() || m_keyed || m_levelMoved || !(hiHz > loHz) || !std::isfinite(dbm)) { return; }
+    if (m_levelCount == 0) {
+        m_levelLoHz = loHz;
+        m_levelHiHz = hiHz;
+    } else if (std::llround(loHz) != std::llround(m_levelLoHz) || std::llround(hiHz) != std::llround(m_levelHiHz)) {
+        m_levelMoved = true;   // the slice moved: the readings no longer describe one band
+        return;
+    }
+    m_levelSumMw += std::pow(10.0, dbm / 10.0);
+    ++m_levelCount;
+}
+
 void IqRecordingWriter::close()
 {
     if (!isOpen()) { return; }
@@ -123,6 +141,16 @@ void IqRecordingWriter::writeMeta(bool complete)
         t += "gaps: not measured\n";
     }
     t += "tx_edges: " + QByteArray::number(m_txEdges) + '\n';
+    if (m_levelCount > 0 && !m_levelMoved) {
+        // The slice S-meter, power-averaged over the take, and the RF passband
+        // it measured: a player sets its gain so this band reads this dBm.
+        t += "level_ref_dbm: " + QByteArray::number(10.0 * std::log10(m_levelSumMw / double(m_levelCount)), 'f', 1) + '\n';
+        t += "level_ref_band_hz: " + QByteArray::number(std::llround(m_levelLoHz)) + ' '
+             + QByteArray::number(std::llround(m_levelHiHz)) + '\n';
+        t += "level_ref_readings: " + QByteArray::number(qlonglong(m_levelCount)) + '\n';
+    } else {
+        t += QByteArray("level_ref_dbm: none (") + (m_levelMoved ? "the slice moved during the take" : "no S-meter readings") + ")\n";
+    }
     meta.write(t);
 }
 

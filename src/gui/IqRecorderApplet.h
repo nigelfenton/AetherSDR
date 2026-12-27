@@ -41,6 +41,7 @@ private:
     QMetaObject::Connection m_centreConnection;
     QMetaObject::Connection m_txConnection;
     QMetaObject::Connection m_streamConnection;
+    QMetaObject::Connection m_levelConnection;
     QLabel* m_file{nullptr};
     QPushButton* m_record{nullptr};
     QLabel* m_time{nullptr};

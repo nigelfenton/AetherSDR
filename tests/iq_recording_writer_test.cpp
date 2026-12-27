@@ -256,5 +256,47 @@ int main()
     checkGapsInTake(dir.filePath(QStringLiteral("gaps.cf32")), start);
 
     std::printf("%s (%d failures)\n", failures ? "FAILED" : "PASSED", failures);
+    // Level reference (the slice S-meter over the take). CONSTRUCTED readings.
+    {
+        const QString lp = dir.filePath(QStringLiteral("level.cf32"));
+        IqRecordingWriter w;
+        check(w.open(lp, 192000.0, 7080000.0, start, QStringLiteral("test")), "level take opens");
+        w.write(packet(10, 1.0f));
+        w.level(-80.0, 7074150.0, 7077000.0);
+        w.level(-90.0, 7074150.0, 7077000.0);      // power mean of -80 and -90 = -82.6 dBm
+        w.tx(true);
+        w.level(+10.0, 7074150.0, 7077000.0);      // keyed: not counted
+        w.tx(false);
+        w.close();
+        QFile f(lp + QStringLiteral(".meta"));
+        f.open(QIODevice::ReadOnly | QIODevice::Text);   // the meta is written in text mode: CRLF on Windows
+        const QByteArray m = f.readAll();
+        check(m.contains("level_ref_dbm: -82.6\n"), "level_ref_dbm is the POWER mean, keyed readings excluded");
+        check(m.contains("level_ref_band_hz: 7074150 7077000\n") && m.contains("level_ref_readings: 2\n"),
+              "level_ref_band_hz and the reading count are written");
+        IqRecordingReader r;
+        check(r.open(lp), "level take reads back");
+        const auto ref = r.levelRef();
+        check(ref.valid && std::abs(ref.dbm + 82.6) < 1e-9 && ref.loHz == 7074150.0 && ref.hiHz == 7077000.0,
+              "the reader parses the level reference");
+    }
+    {
+        const QString lp = dir.filePath(QStringLiteral("moved.cf32"));
+        IqRecordingWriter w;
+        w.open(lp, 192000.0, 7080000.0, start, QStringLiteral("test"));
+        w.write(packet(10, 1.0f));
+        w.level(-80.0, 7074150.0, 7077000.0);
+        w.level(-80.0, 7100150.0, 7103000.0);      // the slice moved: no single band
+        w.close();
+        IqRecordingReader r;
+        r.open(lp);
+        check(!r.levelRef().valid, "a slice that moves mid-take leaves no level reference");
+        QFile f(lp + QStringLiteral(".meta"));
+        f.open(QIODevice::ReadOnly | QIODevice::Text);   // the meta is written in text mode: CRLF on Windows
+        check(f.readAll().contains("level_ref_dbm: none (the slice moved during the take)\n"), "and the meta says why");
+    }
+    check(!IqRecordingReader::parseLevelRef("rate_hz: 96000\ncenter_hz: 7080000\n").valid,
+          "an older take with no level lines has no reference");
+
     return failures ? 1 : 0;
 }

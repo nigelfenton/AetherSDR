@@ -30,6 +30,7 @@ public slots:
     void streamStopped();
     void setCentre(double centreHz);
     void setTransmitting(bool keyed);
+    void setLevel(double dbm, double loHz, double hiHz);
     void feed(int channel, const QByteArray& payload, int sampleRate, int packetCount, qint64 radioNs);
 
 signals:

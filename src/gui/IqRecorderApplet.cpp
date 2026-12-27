@@ -3,8 +3,10 @@
 
 #include "core/backends/iqfile/IqRecorder.h"
 #include "models/DaxIqModel.h"
+#include "models/MeterModel.h"
 #include "models/PanadapterModel.h"
 #include "models/RadioModel.h"
+#include "models/SliceModel.h"
 #include "models/TransmitModel.h"
 
 #include <QDateTime>
@@ -150,6 +152,21 @@ void IqRecorderApplet::startRecording()
         });
     QMetaObject::invokeMethod(m_recorder, "setTransmitting", Qt::QueuedConnection,
                               Q_ARG(bool, m_model->transmitModel().isTransmitting()));
+    // The level reference: the S-meter of the ACTIVE slice on this pan, with
+    // the RF passband it measures, so a player can calibrate the take's level.
+    const QString panId = pan->panId();
+    m_levelConnection = connect(&m_model->meterModel(), &MeterModel::sLevelChanged, this,
+                                [this, panId](int sliceIndex, float dbm) {
+        if (!m_model) { return; }
+        for (SliceModel* s : m_model->slices()) {
+            if (s && s->sliceId() == sliceIndex && s->isActive() && s->panId() == panId) {
+                const double rfHz = s->frequency() * 1e6;
+                QMetaObject::invokeMethod(m_recorder, "setLevel", Qt::QueuedConnection, Q_ARG(double, double(dbm)),
+                                          Q_ARG(double, rfHz + s->filterLow()), Q_ARG(double, rfHz + s->filterHigh()));
+                return;
+            }
+        }
+    });
     QMetaObject::invokeMethod(m_recorder, "start", Qt::QueuedConnection, Q_ARG(QString, path),
                               Q_ARG(int, channel), Q_ARG(double, centreHz), Q_ARG(QString, source));
 }
@@ -165,6 +182,7 @@ void IqRecorderApplet::dropBindings()
     disconnect(m_centreConnection);
     disconnect(m_txConnection);
     disconnect(m_streamConnection);
+    disconnect(m_levelConnection);
 }
 
 void IqRecorderApplet::acceptStatus(const QVariantMap& status)

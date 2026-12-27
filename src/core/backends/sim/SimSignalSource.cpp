@@ -69,9 +69,12 @@ SimSignalSource::SimSignalSource(QObject* parent) : QObject(parent), m_band(&m_a
     if (!takePath.isEmpty()) {
         auto file = std::make_unique<IqFileSource>();
         QString error;
-        if (file->open(takePath, IqBandScene::kSampleRateHz, &error)) {
+        if (file->open(takePath, IqBandScene::kSampleRateHz, &error, IqBandScene::kDbmAtFullScale)) {
             qInfo().noquote() << "demo antenna: recorded take" << takePath
-                                     << "centre" << file->centerHz() << "Hz";
+                                     << "centre" << file->centerHz() << "Hz"
+                                     << (file->levelCalibrated()
+                                             ? QStringLiteral("level calibrated, %1 dB").arg(file->levelGainDb(), 0, 'f', 1)
+                                             : QStringLiteral("no level reference"));
             m_file = std::move(file);
             m_source = m_file.get();
         } else {

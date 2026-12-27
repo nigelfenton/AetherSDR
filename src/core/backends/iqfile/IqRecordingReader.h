@@ -27,6 +27,14 @@ public:
     };
 
     enum class GapLengths { NotMeasured, Minimum, Exact };
+    // The meta's optional level reference: the slice S-meter (dBm),
+    // power-averaged over the take, and the RF passband it measured.
+    struct LevelRef {
+        bool valid = false;
+        double dbm = 0.0;
+        double loHz = 0.0;
+        double hiHz = 0.0;
+    };
 
     static constexpr float kFullScale = 32768.0f;
     static constexpr int kBytesPerFrame = 8;
@@ -47,6 +55,7 @@ public:
     int64_t timelineOf(int64_t frame) const;       // a gap at `frame` counts as before it
     int64_t frameAtTimeline(int64_t position) const;   // inside a gap: the frame after it
     const std::vector<Event>& events() const { return m_events; }
+    const LevelRef& levelRef() const { return m_levelRef; }
 
     // The recorded centre in force at `frame`: the last Centre event at or before it.
     double centreAt(int64_t frame) const;
@@ -63,6 +72,7 @@ public:
                           QString* startUtc, QString* error);
     static std::vector<Event> parseEvents(const QByteArray& text, double startCentreHz);
     static GapLengths parseGapLengths(const QByteArray& metaText);
+    static LevelRef parseLevelRef(const QByteArray& text);
 
 private:
     QFile m_file;
@@ -74,6 +84,7 @@ private:
     int m_gapCount = 0;
     GapLengths m_gapLengths = GapLengths::NotMeasured;
     std::vector<Event> m_events;
+    LevelRef m_levelRef;
     std::vector<uint32_t> m_raw;
 };
 

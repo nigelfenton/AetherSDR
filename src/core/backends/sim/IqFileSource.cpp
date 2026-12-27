@@ -10,7 +10,7 @@ namespace {
 constexpr double kTwoPi = 6.283185307179586;
 }
 
-bool IqFileSource::open(const QString& cf32Path, int requiredRateHz, QString* error)
+bool IqFileSource::open(const QString& cf32Path, int requiredRateHz, QString* error, double dbmAtFullScale)
 {
     if (!m_reader.open(cf32Path, error))
         return false;
@@ -58,6 +58,20 @@ bool IqFileSource::open(const QString& cf32Path, int requiredRateHz, QString* er
     // is twice the power per sample.
     if (m_upsample)
         m_noiseSigma *= 1.41421356f;
+
+    // The level reference: scale the take so the radio's S-meter band reads
+    // the radio's S-meter value on the demo's meter.
+    const auto& ref = m_reader.levelRef();
+    if (ref.valid && std::isfinite(dbmAtFullScale)) {
+        const double c = m_reader.centreAt(0);
+        const double p = bandPower(ref.loHz - c, ref.hiHz - c);
+        if (p > 0.0) {
+            m_levelGainDb = ref.dbm - (dbmAtFullScale + 10.0 * std::log10(p));
+            m_gain = float(std::pow(10.0, m_levelGainDb / 20.0));
+            m_noiseSigma *= m_gain;
+            m_levelCalibrated = true;
+        }
+    }
     return true;
 }
 
@@ -107,6 +121,27 @@ void IqFileSource::readAtOutputRate(std::complex<float>* out, std::size_t count)
     }
 }
 
+// A complex band-pass over [lo, hi] at rate fs (odd length, linear phase).
+std::vector<std::complex<float>> IqFileSource::bandPass(double fs, double lo, double hi)
+{
+    std::vector<std::complex<float>> taps(kTaps);
+    if (hi <= lo)
+        return taps;   // nothing to pass: all taps zero
+    const double centre = (lo + hi) / 2.0;
+    const double half = (hi - lo) / 2.0;   // low-pass half-width
+    const int mid = kTaps / 2;
+    for (int n = 0; n < kTaps; ++n) {
+        const int k = n - mid;
+        const double x = kTwoPi * half / fs * k;
+        const double lp = (k == 0) ? 2.0 * half / fs : std::sin(x) / (kTwoPi / 2.0 * k);
+        const double w = 0.42 - 0.5 * std::cos(kTwoPi * n / (kTaps - 1))
+                         + 0.08 * std::cos(2.0 * kTwoPi * n / (kTaps - 1));   // Blackman
+        const double ph = kTwoPi * centre / fs * k;
+        taps[n] = std::complex<float>(float(lp * w * std::cos(ph)), float(lp * w * std::sin(ph)));
+    }
+    return taps;
+}
+
 // A complex band-pass that keeps only what the take really covers after the
 // mix. Mixing by -offset moves the take's band [-fs/2, fs/2] to
 // [-fs/2 - offset, fs/2 - offset]; the part beyond +/-fs/2 wraps round, and it
@@ -121,28 +156,43 @@ void IqFileSource::designFilter(double offsetHz)
     const double guard = kEdgeGuardFraction * takeFs;
     const double lo = std::max(-fs / 2.0, -takeFs / 2.0 - offsetHz) + guard;
     const double hi = std::min(fs / 2.0, takeFs / 2.0 - offsetHz) - guard;
-    m_taps.assign(kTaps, {});
+    m_taps = bandPass(fs, lo, hi);
     m_filterOffsetHz = offsetHz;
     m_filterValid = true;
-    if (hi <= lo)
-        return;   // nothing of the take in view: all taps zero
-    const double centre = (lo + hi) / 2.0;
-    const double half = (hi - lo) / 2.0;   // low-pass half-width
-    const int mid = kTaps / 2;
-    for (int n = 0; n < kTaps; ++n) {
-        const int k = n - mid;
-        const double x = kTwoPi * half / fs * k;
-        const double lp = (k == 0) ? 2.0 * half / fs : std::sin(x) / (kTwoPi / 2.0 * k);
-        const double w = 0.42 - 0.5 * std::cos(kTwoPi * n / (kTaps - 1))
-                         + 0.08 * std::cos(2.0 * kTwoPi * n / (kTaps - 1));   // Blackman
-        const double ph = kTwoPi * centre / fs * k;
-        m_taps[n] = std::complex<float>(float(lp * w * std::cos(ph)), float(lp * w * std::sin(ph)));
+}
+
+// Over the whole take, one block in eight, so a long take costs well under a
+// second at open. Matches the S-meter, which was averaged over the take too.
+double IqFileSource::bandPower(double loHz, double hiHz)
+{
+    const auto taps = bandPass(m_reader.sampleRateHz(), loHz, hiHz);
+    constexpr std::size_t kBlock = 4096;
+    std::vector<std::complex<float>> buf(kBlock);
+    double sum = 0.0;
+    int64_t n = 0;
+    const int64_t frames = m_reader.frameCount();
+    for (int64_t start = 0; start + int64_t(kBlock) <= frames; start += 8 * int64_t(kBlock)) {
+        if (!m_reader.seek(start) || m_reader.read(buf.data(), kBlock) != kBlock)
+            break;
+        for (std::size_t i = kTaps - 1; i < kBlock; ++i) {
+            std::complex<float> acc{};
+            for (int k = 0; k < kTaps; ++k)
+                acc += taps[k] * buf[i - k];
+            sum += std::norm(acc);
+            ++n;
+        }
     }
+    m_reader.seek(0);
+    return n > 0 ? sum / double(n) : 0.0;
 }
 
 void IqFileSource::fill(std::complex<float>* out, std::size_t count)
 {
     readAtOutputRate(out, count);
+    if (m_gain != 1.0f) {
+        for (std::size_t n = 0; n < count; ++n)
+            out[n] *= m_gain;
+    }
 
     // Where the take is now (a retune event moves it) relative to the receiver.
     const double offsetHz = m_centerHz - recordedCenterHz();

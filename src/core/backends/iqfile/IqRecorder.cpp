@@ -49,6 +49,11 @@ void IqRecorder::stopWithError(const QString& error)
     stop();
 }
 
+void IqRecorder::setLevel(double dbm, double loHz, double hiHz)
+{
+    m_writer.level(dbm, loHz, hiHz);
+}
+
 void IqRecorder::setCentre(double centreHz)
 {
     m_centreHz = centreHz;

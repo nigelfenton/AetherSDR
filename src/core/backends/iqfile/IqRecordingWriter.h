@@ -32,6 +32,13 @@ public:
     void tx(bool keyed);
     // Frames lost before the next write. exact = false: at least that many.
     void gap(int64_t frames, bool exact);
+
+    // One S-meter reading (dBm) of the slice whose passband is [loHz, hiHz] RF.
+    // Averaged in power over the take and written to the meta as the take's
+    // level reference, so a player can say what dBm a sample level was. A
+    // reading for a different passband, or while keyed, is not counted; a
+    // passband that moves mid-take drops the reference (it would be a mix).
+    void level(double dbm, double loHz, double hiHz);
     void close();
 
     // Whether the stream lets gaps be seen at all; set before the close.
@@ -66,6 +73,11 @@ private:
     bool m_gapsMeasured = false;
     bool m_gapsExact = true;
     bool m_keyed = false;
+    double m_levelSumMw = 0.0;
+    int64_t m_levelCount = 0;
+    double m_levelLoHz = 0.0;
+    double m_levelHiHz = 0.0;
+    bool m_levelMoved = false;
 };
 
 }  // namespace AetherSDR::iqfile

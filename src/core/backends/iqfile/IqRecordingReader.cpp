@@ -110,6 +110,33 @@ int64_t IqRecordingReader::frameAtTimeline(int64_t position) const
     return std::clamp<int64_t>(position - before, 0, m_frames);
 }
 
+IqRecordingReader::LevelRef IqRecordingReader::parseLevelRef(const QByteArray& text)
+{
+    LevelRef ref;
+    bool haveDbm = false, haveBand = false;
+    for (const QByteArray& raw : text.split('\n')) {
+        const int colon = raw.indexOf(':');
+        if (colon <= 0) { continue; }
+        const QByteArray key = raw.left(colon).trimmed();
+        const QByteArray value = raw.mid(colon + 1).trimmed();
+        bool ok = false;
+        if (key == "level_ref_dbm") {
+            ref.dbm = value.toDouble(&ok);   // "none (...)" fails the parse: no reference
+            haveDbm = ok;
+        } else if (key == "level_ref_band_hz") {
+            const QList<QByteArray> parts = value.simplified().split(' ');
+            bool okHi = false;
+            if (parts.size() == 2) {
+                ref.loHz = parts[0].toDouble(&ok);
+                ref.hiHz = parts[1].toDouble(&okHi);
+            }
+            haveBand = ok && okHi && ref.hiHz > ref.loHz;
+        }
+    }
+    ref.valid = haveDbm && haveBand;
+    return ref;
+}
+
 bool IqRecordingReader::open(const QString& cf32Path, QString* error)
 {
     close();
@@ -123,6 +150,7 @@ bool IqRecordingReader::open(const QString& cf32Path, QString* error)
     if (!parseMeta(metaText, &m_rateHz, &centreHz, &m_startUtc, error)) {
         return false;
     }
+    m_levelRef = parseLevelRef(metaText);
     m_file.setFileName(cf32Path);
     if (!m_file.open(QIODevice::ReadOnly)) {
         if (error) { *error = QStringLiteral("cannot read %1").arg(cf32Path); }
@@ -150,6 +178,7 @@ void IqRecordingReader::close()
     m_rateHz = 0.0;
     m_startUtc.clear();
     m_frames = 0;
+    m_levelRef = LevelRef{};
     m_position = 0;
     m_events.clear();
     m_gapCount = 0;

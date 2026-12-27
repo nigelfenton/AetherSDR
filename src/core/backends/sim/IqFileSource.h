@@ -6,6 +6,7 @@
 #include <QString>
 
 #include <complex>
+#include <limits>
 #include <random>
 #include <vector>
 
@@ -32,7 +33,15 @@ namespace AetherSDR {
 // side. Any other rate is refused at open().
 class IqFileSource : public IqSource {
 public:
-    bool open(const QString& cf32Path, int requiredRateHz, QString* error);
+    // dbmAtFullScale: what the demo's meter calls a full-scale complex tone.
+    // When the take's meta carries a level reference (the radio's S-meter over
+    // the take, and the passband it measured), the take is scaled so that band
+    // reads that dBm here too. Without one, samples play at their own level.
+    bool open(const QString& cf32Path, int requiredRateHz, QString* error,
+              double dbmAtFullScale = std::numeric_limits<double>::quiet_NaN());
+    // dB applied to the take (0 with no level reference); NaN-free.
+    double levelGainDb() const { return m_levelGainDb; }
+    bool levelCalibrated() const { return m_levelCalibrated; }
 
     int sampleRateHz() const override { return m_outRateHz; }
     // The rate the take was recorded at (the output rate, or half of it).
@@ -56,6 +65,10 @@ private:
     void readLooping(std::complex<float>* out, std::size_t count);
     void readAtOutputRate(std::complex<float>* out, std::size_t count);
     void designFilter(double offsetHz);
+    // Taps of a complex band-pass keeping [loHz, hiHz] at rate fs.
+    static std::vector<std::complex<float>> bandPass(double fs, double loHz, double hiHz);
+    // Mean |sample|^2 of the take inside [loHz, hiHz] (relative to its centre).
+    double bandPower(double loHz, double hiHz);
 
     iqfile::IqRecordingReader m_reader;
     double m_centerHz = 0.0;
@@ -77,7 +90,10 @@ private:
     {
         return {m_noiseSigma * m_gauss(m_rng), m_noiseSigma * m_gauss(m_rng)};
     }
-    float m_noiseSigma = 0.0f;   // per component, full scale = 1
+    float m_noiseSigma = 0.0f;   // per component, full scale = 1, after the level gain
+    float m_gain = 1.0f;
+    double m_levelGainDb = 0.0;
+    bool m_levelCalibrated = false;
     std::mt19937 m_rng{7880u};
     std::normal_distribution<float> m_gauss{0.0f, 1.0f};
     std::vector<std::complex<float>> m_noiseDelay;   // kTaps/2 samples
