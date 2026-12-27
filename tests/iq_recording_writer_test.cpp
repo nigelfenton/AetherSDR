@@ -213,7 +213,7 @@ int main()
     check(std::abs(s[149].real() - 2049.0f / 32768.0f) < 1e-7f, "frame 149 = last whole frame of packet 2");
 
     QFile meta(path + QStringLiteral(".meta"));
-    meta.open(QIODevice::ReadOnly);
+    meta.open(QIODevice::ReadOnly | QIODevice::Text);   // Text: the writer writes it as text (CRLF on Windows)
     const QByteArray m = meta.readAll();
     check(m.contains("frames: 150\n") && m.contains("events: complete\n") && m.contains("tx_edges: 2\n"),
           "meta rewritten at close with frames, complete and tx edges");
