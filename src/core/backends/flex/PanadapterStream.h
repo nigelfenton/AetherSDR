@@ -235,7 +235,10 @@ signals:
 
     // One DAX channel's RX audio as owning typed PCM.
     void daxPcmReady(int channel, const AetherSDR::PcmFrame& frame);
-    void iqDataReady(int channel, const QByteArray& rawPayload, int sampleRate);
+    // packetCount: the packet's 4-bit count. radioNs: the radio's UTC time of the
+    // first sample in ns since 1970, or -1 when the packet carries none.
+    void iqDataReady(int channel, const QByteArray& rawPayload, int sampleRate,
+                     int packetCount, qint64 radioNs);
     void spectrumReady(quint32 streamId, const QVector<float>& binsDbm, qint64 emittedNs,
                        const AetherSDR::SpectrumDecodeScale& decodeScale);
     // One row of waterfall data (intensity values, Width bins).

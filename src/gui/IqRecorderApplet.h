@@ -40,6 +40,7 @@ private:
     iqfile::IqRecorder* m_recorder{nullptr};
     QMetaObject::Connection m_centreConnection;
     QMetaObject::Connection m_txConnection;
+    QMetaObject::Connection m_streamConnection;
     QLabel* m_file{nullptr};
     QPushButton* m_record{nullptr};
     QLabel* m_time{nullptr};

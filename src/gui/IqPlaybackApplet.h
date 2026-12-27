@@ -38,6 +38,7 @@ private:
     QPushButton* m_play{nullptr};
     QSlider* m_position{nullptr};
     QLabel* m_time{nullptr};
+    QLabel* m_gaps{nullptr};
     bool m_playing{false};
     bool m_applying{false};
 };

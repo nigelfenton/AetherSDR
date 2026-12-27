@@ -14,6 +14,8 @@ namespace AetherSDR::iqfile {
 // little-endian float32 I,Q pairs at int16 full scale in true spectrum
 // orientation; <name>.cf32.meta holds "key: value" lines (rate_hz and center_hz
 // are required); <name>.cf32.events holds "<frame> <kind> [value]" lines.
+// Frames index the file. The timeline is the file with its gaps put back, so a
+// timeline position over the rate is the time since the take began.
 // Reads are frame-addressed and stream from disk; nothing is loaded whole.
 class IqRecordingReader {
 public:
@@ -23,6 +25,8 @@ public:
         Kind kind = Kind::Centre;
         double value = 0.0;   // Centre: Hz · Gap: missing frames · Tx: 1 keyed / 0 unkeyed
     };
+
+    enum class GapLengths { NotMeasured, Minimum, Exact };
 
     static constexpr float kFullScale = 32768.0f;
     static constexpr int kBytesPerFrame = 8;
@@ -35,7 +39,13 @@ public:
     double sampleRateHz() const { return m_rateHz; }
     QString startUtc() const { return m_startUtc; }
     int64_t frameCount() const { return m_frames; }
-    double durationSeconds() const { return m_rateHz > 0.0 ? double(m_frames) / m_rateHz : 0.0; }
+    double durationSeconds() const { return m_rateHz > 0.0 ? double(timelineFrames()) / m_rateHz : 0.0; }
+    int gapCount() const { return m_gapCount; }
+    int64_t gapFrames() const { return m_gapFrames; }
+    GapLengths gapLengths() const { return m_gapLengths; }
+    int64_t timelineFrames() const { return m_frames + m_gapFrames; }
+    int64_t timelineOf(int64_t frame) const;       // a gap at `frame` counts as before it
+    int64_t frameAtTimeline(int64_t position) const;   // inside a gap: the frame after it
     const std::vector<Event>& events() const { return m_events; }
 
     // The recorded centre in force at `frame`: the last Centre event at or before it.
@@ -52,6 +62,7 @@ public:
     static bool parseMeta(const QByteArray& text, double* rateHz, double* centreHz,
                           QString* startUtc, QString* error);
     static std::vector<Event> parseEvents(const QByteArray& text, double startCentreHz);
+    static GapLengths parseGapLengths(const QByteArray& metaText);
 
 private:
     QFile m_file;
@@ -59,6 +70,9 @@ private:
     QString m_startUtc;
     int64_t m_frames = 0;
     int64_t m_position = 0;
+    int64_t m_gapFrames = 0;
+    int m_gapCount = 0;
+    GapLengths m_gapLengths = GapLengths::NotMeasured;
     std::vector<Event> m_events;
     std::vector<uint32_t> m_raw;
 };

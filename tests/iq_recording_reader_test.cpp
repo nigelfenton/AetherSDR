@@ -116,14 +116,14 @@ int main()
     const QString take = dir.filePath(QStringLiteral("take.cf32"));
     check(writeFile(take, rampFrames(10))
               && writeFile(take + ".meta", "rate_hz: 48000\ncenter_hz: 14000000\nstart_utc: X\n")
-              && writeFile(take + ".events", "0 centre 14000000\n5 centre 14001000\n"),
+              && writeFile(take + ".events", "0 centre 14000000\n5 centre 14001000\n10 gap 7\n"),
           "setup: a 10-frame take written to a temporary folder");
 
     IqRecordingReader r;
     QString error;
     check(r.open(take, &error) && r.frameCount() == 10 && r.sampleRateHz() == 48000.0
               && std::fabs(r.durationSeconds() - 10.0 / 48000.0) < 1e-12,
-          "open: frame count from the file size, duration from the rate");
+          "open: frame count from the file size, duration from the rate; a gap after the last frame is not counted");
 
     {
         std::vector<std::complex<float>> buf(4);

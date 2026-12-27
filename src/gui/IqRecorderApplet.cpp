@@ -1,6 +1,8 @@
 #include "IqRecorderApplet.h"
+#include "IqGapSummary.h"
 
 #include "core/backends/iqfile/IqRecorder.h"
+#include "models/DaxIqModel.h"
 #include "models/PanadapterModel.h"
 #include "models/RadioModel.h"
 #include "models/TransmitModel.h"
@@ -137,6 +139,15 @@ void IqRecorderApplet::startRecording()
     m_txConnection = connect(&m_model->transmitModel(), &TransmitModel::transmittingChanged, this, [this](bool tx) {
         QMetaObject::invokeMethod(m_recorder, "setTransmitting", Qt::QueuedConnection, Q_ARG(bool, tx));
     });
+    // Turned off, unlinked from this pan or moved to another one.
+    m_streamConnection = connect(&m_model->daxIqModel(), &DaxIqModel::streamChanged, this,
+        [this, channel, panId = pan->panId().toUInt(nullptr, 0)](int changed) {
+            if (changed != channel) { return; }
+            const DaxIqModel::IqStream& stream = m_model->daxIqModel().stream(channel);
+            if (!stream.exists || stream.panId.toUInt(nullptr, 0) != panId) {
+                QMetaObject::invokeMethod(m_recorder, "streamStopped", Qt::QueuedConnection);
+            }
+        });
     QMetaObject::invokeMethod(m_recorder, "setTransmitting", Qt::QueuedConnection,
                               Q_ARG(bool, m_model->transmitModel().isTransmitting()));
     QMetaObject::invokeMethod(m_recorder, "start", Qt::QueuedConnection, Q_ARG(QString, path),
@@ -153,6 +164,7 @@ void IqRecorderApplet::dropBindings()
 {
     disconnect(m_centreConnection);
     disconnect(m_txConnection);
+    disconnect(m_streamConnection);
 }
 
 void IqRecorderApplet::acceptStatus(const QVariantMap& status)
@@ -164,6 +176,10 @@ void IqRecorderApplet::acceptStatus(const QVariantMap& status)
     const int rate = status.value(QStringLiteral("rateHz")).toInt();
     const int channel = status.value(QStringLiteral("channel")).toInt();
     const QString error = status.value(QStringLiteral("error")).toString();
+    const QString gaps = iqGapSummary(status.value(QStringLiteral("gapsMeasured")).toBool(),
+                                      status.value(QStringLiteral("gapsExact")).toBool(),
+                                      status.value(QStringLiteral("gaps")).toInt(),
+                                      status.value(QStringLiteral("gapSeconds")).toDouble());
 
     m_record->setText(m_state == QLatin1String("idle") ? tr("Record") : tr("Stop"));
     if (!file.isEmpty()) { m_file->setText(file); }
@@ -171,11 +187,11 @@ void IqRecorderApplet::acceptStatus(const QVariantMap& status)
     if (m_state == QLatin1String("waiting")) {
         m_info->setText(tr("Waiting for DAX IQ on channel %1…").arg(channel));
     } else if (m_state == QLatin1String("recording")) {
-        m_info->setText(tr("Recording DAX IQ channel %1 at %2 kHz").arg(channel).arg(rate / 1000.0, 0, 'f', 0));
+        m_info->setText(tr("Recording DAX IQ channel %1 at %2 kHz. %3").arg(channel).arg(rate / 1000.0, 0, 'f', 0).arg(gaps));
     } else if (!error.isEmpty()) {
-        m_info->setText(tr("Stopped: %1").arg(error));
+        m_info->setText(mb > 0.0 ? tr("Stopped: %1. %2").arg(error, gaps) : tr("Stopped: %1").arg(error));
     } else if (!file.isEmpty()) {
-        m_info->setText(tr("Saved in %1").arg(recordFolder()));
+        m_info->setText(mb > 0.0 ? tr("Saved in %1. %2").arg(recordFolder(), gaps) : tr("Nothing recorded"));
     }
 }
 

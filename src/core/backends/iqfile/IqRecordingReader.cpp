@@ -7,6 +7,10 @@
 
 namespace AetherSDR::iqfile {
 
+namespace {
+constexpr double kMaxGapFrames = 1e12;   // keeps a damaged .events file inside int64
+}
+
 bool IqRecordingReader::parseMeta(const QByteArray& text, double* rateHz, double* centreHz,
                                   QString* startUtc, QString* error)
 {
@@ -50,7 +54,7 @@ std::vector<IqRecordingReader::Event> IqRecordingReader::parseEvents(const QByte
         const double value = okValue ? f[2].toDouble(&okValue) : 0.0;
         if (f[1] == "centre" && okValue && value > 0.0) {
             e.kind = Event::Kind::Centre;
-        } else if (f[1] == "gap" && okValue) {
+        } else if (f[1] == "gap" && okValue && value >= 1.0 && value <= kMaxGapFrames) {
             e.kind = Event::Kind::Gap;
         } else if (f[1] == "tx" && okValue) {
             e.kind = Event::Kind::Tx;
@@ -73,6 +77,39 @@ std::vector<IqRecordingReader::Event> IqRecordingReader::parseEvents(const QByte
     return events;
 }
 
+IqRecordingReader::GapLengths IqRecordingReader::parseGapLengths(const QByteArray& metaText)
+{
+    // Only a recorder that can see gaps writes this key; "gaps: 0" without it is no proof.
+    for (const QByteArray& raw : metaText.split('\n')) {
+        const QByteArray line = raw.simplified();
+        if (line == "gap_lengths: exact") { return GapLengths::Exact; }
+        if (line == "gap_lengths: minimum") { return GapLengths::Minimum; }
+    }
+    return GapLengths::NotMeasured;
+}
+
+int64_t IqRecordingReader::timelineOf(int64_t frame) const
+{
+    int64_t position = frame;
+    for (const Event& e : m_events) {
+        if (e.frame > frame) { break; }
+        if (e.kind == Event::Kind::Gap) { position += static_cast<int64_t>(e.value); }
+    }
+    return position;
+}
+
+int64_t IqRecordingReader::frameAtTimeline(int64_t position) const
+{
+    int64_t before = 0;
+    for (const Event& e : m_events) {
+        if (e.kind != Event::Kind::Gap) { continue; }
+        if (position < e.frame + before) { break; }
+        before += static_cast<int64_t>(e.value);
+        if (position < e.frame + before) { return e.frame; }
+    }
+    return std::clamp<int64_t>(position - before, 0, m_frames);
+}
+
 bool IqRecordingReader::open(const QString& cf32Path, QString* error)
 {
     close();
@@ -82,7 +119,8 @@ bool IqRecordingReader::open(const QString& cf32Path, QString* error)
         return false;
     }
     double centreHz = 0.0;
-    if (!parseMeta(meta.readAll(), &m_rateHz, &centreHz, &m_startUtc, error)) {
+    const QByteArray metaText = meta.readAll();
+    if (!parseMeta(metaText, &m_rateHz, &centreHz, &m_startUtc, error)) {
         return false;
     }
     m_file.setFileName(cf32Path);
@@ -93,6 +131,15 @@ bool IqRecordingReader::open(const QString& cf32Path, QString* error)
     m_frames = m_file.size() / kBytesPerFrame;
     QFile ev(cf32Path + QStringLiteral(".events"));
     m_events = parseEvents(ev.open(QIODevice::ReadOnly) ? ev.readAll() : QByteArray(), centreHz);
+    std::erase_if(m_events, [this](const Event& e) {
+        return e.kind == Event::Kind::Gap && (e.frame <= 0 || e.frame >= m_frames);
+    });
+    for (const Event& e : m_events) {
+        if (e.kind != Event::Kind::Gap) { continue; }
+        ++m_gapCount;
+        m_gapFrames += static_cast<int64_t>(e.value);
+    }
+    m_gapLengths = parseGapLengths(metaText);
     m_position = 0;
     return true;
 }
@@ -105,6 +152,9 @@ void IqRecordingReader::close()
     m_frames = 0;
     m_position = 0;
     m_events.clear();
+    m_gapCount = 0;
+    m_gapFrames = 0;
+    m_gapLengths = GapLengths::NotMeasured;
 }
 
 double IqRecordingReader::centreAt(int64_t frame) const

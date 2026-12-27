@@ -1172,7 +1172,13 @@ void PanadapterStream::processDatagram(const QByteArray& data)
         const int payloadBytes = data.size() - payloadStart - (hasTrailer ? 4 : 0);
         if (payloadBytes < 8) return;
         QByteArray payload(reinterpret_cast<const char*>(raw + payloadStart), payloadBytes);
-        emit iqDataReady(channel, payload, rate);
+        // UTC seconds (TSI 1) + picoseconds (TSF 2), as the radio stamps DAX IQ.
+        const bool stamped = ((word0 >> 22) & 3u) == 1u && ((word0 >> 20) & 3u) == 2u;
+        const qint64 radioNs = stamped
+            ? qint64(qFromBigEndian<quint32>(raw + 16)) * 1'000'000'000LL
+                  + qint64(qFromBigEndian<quint64>(raw + 20) / 1000u)
+            : -1;
+        emit iqDataReady(channel, payload, rate, vitaSeq, radioNs);
         return;
     }
 

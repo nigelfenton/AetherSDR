@@ -38,6 +38,11 @@ void IqRecorder::stop()
     emitStatus();
 }
 
+void IqRecorder::streamStopped()
+{
+    if (m_writer.isOpen()) { stopWithError(QStringLiteral("the IQ stream stopped; take closed")); }
+}
+
 void IqRecorder::stopWithError(const QString& error)
 {
     m_error = error;
@@ -56,7 +61,7 @@ void IqRecorder::setTransmitting(bool keyed)
     m_writer.tx(keyed);
 }
 
-void IqRecorder::feed(int channel, const QByteArray& payload, int sampleRate)
+void IqRecorder::feed(int channel, const QByteArray& payload, int sampleRate, int packetCount, qint64 radioNs)
 {
     if (!m_armed || channel != m_channel) { return; }
     if (!m_writer.isOpen()) {
@@ -66,6 +71,8 @@ void IqRecorder::feed(int channel, const QByteArray& payload, int sampleRate)
             return;
         }
         m_rateHz = sampleRate;
+        m_gapTracker.reset();
+        m_writer.setGapsMeasured(true);
         if (m_keyed) { m_writer.tx(true); }
         m_statusClock.start();
         m_diskClock.start();
@@ -75,6 +82,10 @@ void IqRecorder::feed(int channel, const QByteArray& payload, int sampleRate)
         stopWithError(QStringLiteral("the stream's rate changed (%1 → %2 Hz); take closed").arg(m_rateHz).arg(sampleRate));
         return;
     }
+    const IqGapTracker::Step step = m_gapTracker.next(
+        packetCount, radioNs, payload.size() / IqRecordingWriter::kBytesPerFrame, sampleRate);
+    if (step.late) { return; }   // its place is already marked as missing
+    m_writer.gap(step.missingFrames, step.exact);
     if (!m_writer.write(payload)) {
         stopWithError(QStringLiteral("write failed: %1").arg(m_path));
         return;
@@ -104,6 +115,11 @@ void IqRecorder::emitStatus()
     s.insert(QStringLiteral("rateHz"), m_rateHz);
     s.insert(QStringLiteral("seconds"), open ? m_writer.seconds() : m_lastSeconds);
     s.insert(QStringLiteral("bytes"), open ? m_writer.frames() * IqRecordingWriter::kBytesPerFrame : m_lastBytes);
+    // The writer keeps the last take's counts after its close.
+    s.insert(QStringLiteral("gapsMeasured"), m_writer.gapsMeasured());
+    s.insert(QStringLiteral("gapsExact"), m_writer.gapsExact());
+    s.insert(QStringLiteral("gaps"), m_writer.gaps());
+    s.insert(QStringLiteral("gapSeconds"), m_rateHz > 0 ? double(m_writer.gapFrames()) / m_rateHz : 0.0);
     s.insert(QStringLiteral("error"), m_error);
     emit statusChanged(s);
 }
