@@ -25,13 +25,18 @@ namespace AetherSDR {
 // move brings into view beyond that is empty, and a band-limiting filter
 // removes it, so nothing wraps in from the far edge.
 //
-// Prototype for RFC #7880: only takes at the demo's own rate play; anything
-// else is refused at open().
+// Prototype for RFC #7880: a take plays at the demo's own rate, or at HALF of
+// it (a 96 kHz take in the 192 kHz demo). A half-rate take is zero-stuffed to
+// the demo's rate and the band-limiting filter below removes the image, so
+// the take fills the middle half of the pan with noise at its own floor either
+// side. Any other rate is refused at open().
 class IqFileSource : public IqSource {
 public:
     bool open(const QString& cf32Path, int requiredRateHz, QString* error);
 
-    int sampleRateHz() const override { return int(m_reader.sampleRateHz()); }
+    int sampleRateHz() const override { return m_outRateHz; }
+    // The rate the take was recorded at (the output rate, or half of it).
+    int takeRateHz() const { return int(m_reader.sampleRateHz()); }
     void setCenterHz(double hz) override { m_centerHz = hz; }
     double centerHz() const override { return m_centerHz; }
     void fill(std::complex<float>* out, std::size_t count) override;
@@ -49,10 +54,15 @@ public:
 
 private:
     void readLooping(std::complex<float>* out, std::size_t count);
+    void readAtOutputRate(std::complex<float>* out, std::size_t count);
     void designFilter(double offsetHz);
 
     iqfile::IqRecordingReader m_reader;
     double m_centerHz = 0.0;
+    int m_outRateHz = 0;              // the demo's rate
+    bool m_upsample = false;          // take is at half the demo's rate
+    bool m_pendingZero = false;       // a stuffed zero owed to the next fill
+    std::vector<std::complex<float>> m_native;   // take-rate frames for one fill
     int m_loops = 0;
 
     double m_phase = 0.0;             // mixer phase, radians, continuous across fills

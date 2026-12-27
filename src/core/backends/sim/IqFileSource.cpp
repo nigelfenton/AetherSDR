@@ -14,10 +14,11 @@ bool IqFileSource::open(const QString& cf32Path, int requiredRateHz, QString* er
 {
     if (!m_reader.open(cf32Path, error))
         return false;
-    if (int(m_reader.sampleRateHz()) != requiredRateHz) {
+    const int takeRate = int(m_reader.sampleRateHz());
+    if (takeRate != requiredRateHz && takeRate * 2 != requiredRateHz) {
         if (error) {
-            *error = QStringLiteral("take is %1 Hz; the demo plays only %2 Hz")
-                         .arg(m_reader.sampleRateHz()).arg(requiredRateHz);
+            *error = QStringLiteral("take is %1 Hz; the demo plays only %2 Hz and %3 Hz")
+                         .arg(takeRate).arg(requiredRateHz).arg(requiredRateHz / 2);
         }
         m_reader.close();
         return false;
@@ -28,6 +29,9 @@ bool IqFileSource::open(const QString& cf32Path, int requiredRateHz, QString* er
         m_reader.close();
         return false;
     }
+    m_outRateHz = requiredRateHz;
+    m_upsample = takeRate != requiredRateHz;
+    m_pendingZero = false;
     m_centerHz = m_reader.centreAt(0);
     m_history.assign(kTaps - 1, {});
     m_noiseDelay.assign(kTaps / 2, {});
@@ -50,6 +54,10 @@ bool IqFileSource::open(const QString& cf32Path, int requiredRateHz, QString* er
         }
         m_reader.seek(0);
     }
+    // Measured at the take's rate. The same floor per hertz at twice the rate
+    // is twice the power per sample.
+    if (m_upsample)
+        m_noiseSigma *= 1.41421356f;
     return true;
 }
 
@@ -73,17 +81,46 @@ void IqFileSource::readLooping(std::complex<float>* out, std::size_t count)
     }
 }
 
+// The take at the demo's rate. A half-rate take is zero-stuffed (each frame,
+// times two to keep its level, then a zero); the image that leaves either side
+// of the take's own band is removed by the band-limiting filter in fill().
+void IqFileSource::readAtOutputRate(std::complex<float>* out, std::size_t count)
+{
+    if (!m_upsample) {
+        readLooping(out, count);
+        return;
+    }
+    std::size_t i = 0;
+    if (m_pendingZero && count > 0) {
+        out[i++] = {};
+        m_pendingZero = false;
+    }
+    const std::size_t frames = (count - i + 1) / 2;
+    m_native.resize(frames);
+    readLooping(m_native.data(), frames);
+    for (std::size_t k = 0; k < frames; ++k) {
+        out[i++] = m_native[k] * 2.0f;
+        if (i < count)
+            out[i++] = {};
+        else
+            m_pendingZero = true;
+    }
+}
+
 // A complex band-pass that keeps only what the take really covers after the
 // mix. Mixing by -offset moves the take's band [-fs/2, fs/2] to
 // [-fs/2 - offset, fs/2 - offset]; the part beyond +/-fs/2 wraps round, and it
 // lands exactly where the take has nothing to show. The pass band is the
 // overlap of the moved band with the output, less a guard at each edge.
+// For a half-rate take the take's band is half the output's, and the same
+// filter removes the zero-stuffing image, at any offset including none.
 void IqFileSource::designFilter(double offsetHz)
 {
-    const double fs = m_reader.sampleRateHz();
-    const double guard = kEdgeGuardFraction * fs;
-    const double lo = std::max(-fs / 2.0, -fs / 2.0 - offsetHz) + guard;
-    const double hi = std::min(fs / 2.0, fs / 2.0 - offsetHz) - guard;
+    const double fs = m_outRateHz;
+    const double takeFs = m_reader.sampleRateHz();
+    const double guard = kEdgeGuardFraction * takeFs;
+    const double lo = std::max(-fs / 2.0, -takeFs / 2.0 - offsetHz) + guard;
+    const double hi = std::min(fs / 2.0, takeFs / 2.0 - offsetHz) - guard;
     m_taps.assign(kTaps, {});
     m_filterOffsetHz = offsetHz;
     m_filterValid = true;
@@ -105,12 +142,13 @@ void IqFileSource::designFilter(double offsetHz)
 
 void IqFileSource::fill(std::complex<float>* out, std::size_t count)
 {
-    readLooping(out, count);
+    readAtOutputRate(out, count);
 
     // Where the take is now (a retune event moves it) relative to the receiver.
     const double offsetHz = m_centerHz - recordedCenterHz();
-    const double fs = m_reader.sampleRateHz();
-    if (offsetHz == 0.0) {
+    const double fs = m_outRateHz;
+    const double takeFs = m_reader.sampleRateHz();
+    if (offsetHz == 0.0 && !m_upsample) {
         // On the take's own centre: the recording as it is. Keep the filter's
         // history current so a later move starts without a click of stale data.
         const std::size_t keep = std::min<std::size_t>(count, kTaps - 1);
@@ -118,7 +156,7 @@ void IqFileSource::fill(std::complex<float>* out, std::size_t count)
         std::copy(out + count - keep, out + count, m_history.end() - keep);
         return;
     }
-    if (std::abs(offsetHz) >= fs) {
+    if (std::abs(offsetHz) >= (fs + takeFs) / 2.0) {
         // Wholly off the take: a quiet band at the take's own floor.
         for (std::size_t n = 0; n < count; ++n)
             out[n] = noiseSample();

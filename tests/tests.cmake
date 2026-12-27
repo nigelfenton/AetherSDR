@@ -1237,6 +1237,13 @@ target_include_directories(iq_recording_writer_test PRIVATE src)
 target_link_libraries(iq_recording_writer_test PRIVATE aethercore Qt6::Core)
 add_test(NAME iq_recording_writer_test COMMAND iq_recording_writer_test)
 
+# RFC #7880: a recorded take as the demo antenna, at the demo's rate and at half of it
+# (temporary files only).
+add_executable(iq_file_source_test tests/iq_file_source_test.cpp)
+target_include_directories(iq_file_source_test PRIVATE src)
+target_link_libraries(iq_file_source_test PRIVATE aethercore Qt6::Core)
+add_test(NAME iq_file_source_test COMMAND iq_file_source_test)
+
 # Socket-free daemon startup policy: a fresh child process reads isolated saved
 # nicknames through native static helpers; no discovery source is started with
 # local=true and no socket, USB scan or synthetic firmware peer is used.
